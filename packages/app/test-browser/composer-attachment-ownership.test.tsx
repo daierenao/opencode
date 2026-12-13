@@ -22,6 +22,12 @@ function target() {
   }
 }
 
+// ID3v2 tag and one silent MPEG frame, enough for the file to be the audio it claims.
+const mp3 = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfb, 0x90, 0x00])
+
+// The composer stages uploads without awaiting them, so a macrotask lets the last one finish.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
 describe("Composer attachment ownership", () => {
   test("keeps an async attachment with the Composer where it started", async () => {
     await new Promise<void>((resolveTest, rejectTest) => {
@@ -39,7 +45,7 @@ describe("Composer attachment ownership", () => {
           setDraggingType() {},
           directory: () => "C:/repo",
           destination: () => ({
-            input: { image: true, pdf: true },
+            input: { image: true, pdf: true, audio: false },
             local: false,
             upload: () => Promise.reject(new Error("native attachments must not upload")),
           }),
@@ -102,7 +108,7 @@ describe("Composer attachment ownership", () => {
           setDraggingType() {},
           directory: () => "C:/repo",
           destination: () => ({
-            input: { image: false, pdf: false },
+            input: { image: false, pdf: false, audio: false },
             local: false,
             upload: (_file, _report, abort) => {
               signal = abort
@@ -130,6 +136,94 @@ describe("Composer attachment ownership", () => {
     second.dispose()
   })
 
+  test("inlines native audio, and routes unsupported or oversized audio through an upload", async () => {
+    const roots: (() => void)[] = []
+    const errors: unknown[] = []
+
+    const compose = (input: { audio: boolean }, upload: (file: File) => Promise<string>) => {
+      const state = target()
+
+      const attachments = createRoot((dispose) => {
+        roots.push(dispose)
+
+        return createComposerAttachments({
+          capture: () => state.capture,
+          editor: () => document.createElement("div"),
+          focusEditor() {},
+          addPart: () => false,
+          setDraggingType() {},
+          directory: () => "C:/repo",
+          destination: () => ({ input: { image: false, pdf: false, ...input }, local: false, upload }),
+          isDialogActive: () => false,
+          duplicate() {},
+          onError: (error) => errors.push(error),
+          onUploadError: (error) => errors.push(error),
+          store: async (file) => ({ id: `blob-${file.name}`, url: `blob:${file.name}` }),
+        })
+      })
+
+      return { attachments, state }
+    }
+
+    const inlined = (prompt: ComposerPrompt) =>
+      prompt.flatMap((part) => (part.type === "image" ? [[part.filename, part.mime]] : []))
+
+    const native = compose({ audio: true }, () => Promise.reject(new Error("native audio must not upload")))
+    await native.attachments.addAttachments([
+      new File([mp3], "sample.mp3", { type: "audio/mpeg" }),
+      new File([mp3], "alias.mp3", { type: "audio/mp3" }),
+      new File([mp3], "voice.wav", { type: "" }),
+      new File([mp3], "octet.wav", { type: "application/octet-stream" }),
+    ])
+
+    expect(inlined(native.state.prompt.prompt)).toEqual([
+      ["sample.mp3", "audio/mpeg"],
+      ["alias.mp3", "audio/mpeg"],
+      ["voice.wav", "audio/wav"],
+      ["octet.wav", "audio/wav"],
+    ])
+
+    const uploaded: string[] = []
+
+    const byPath = compose({ audio: false }, async (file) => {
+      uploaded.push(file.name)
+
+      return `/tmp/uploads/${file.name}`
+    })
+
+    await byPath.attachments.addAttachments([new File([mp3], "sample.mp3", { type: "audio/mpeg" })])
+    await settle()
+
+    expect(uploaded).toEqual(["sample.mp3"])
+    expect(inlined(byPath.state.prompt.prompt)).toEqual([])
+    expect(byPath.state.prompt.prompt.filter((part) => part.type === "path")).toMatchObject([
+      { filename: "sample.mp3", mime: "audio/mpeg", path: "/tmp/uploads/sample.mp3" },
+    ])
+
+    // A real 20 MB fixture would allocate bytes the size check never reads.
+    const oversized = new File([mp3], "huge.mp3", { type: "audio/mpeg" })
+    Object.defineProperty(oversized, "size", { value: 20 * 1024 * 1024 + 1 })
+
+    const rejected: string[] = []
+
+    const fallback = compose({ audio: true }, async (file) => {
+      rejected.push(file.name)
+
+      return `/tmp/uploads/${file.name}`
+    })
+
+    await fallback.attachments.addAttachments([
+      new File([mp3], "clip.wma", { type: "audio/x-ms-wma" }),
+      oversized,
+    ])
+    await settle()
+
+    expect(rejected).toEqual(["clip.wma", "huge.mp3"])
+    expect(inlined(fallback.state.prompt.prompt)).toEqual([])
+    expect(errors).toEqual([])
+    roots.forEach((dispose) => dispose())
+  })
+
   test("inserts a linked @mention at the caret when pasting an image, but not on drop/picker or non-image pastes", async () => {
     await new Promise<void>((resolveTest, rejectTest) => {
       createRoot((dispose) => {
@@ -146,7 +240,7 @@ describe("Composer attachment ownership", () => {
           setDraggingType() {},
           directory: () => "/repo",
           destination: () => ({
-            input: { image: true, pdf: true },
+            input: { image: true, pdf: true, audio: false },
             local: false,
             upload: () => Promise.reject(new Error("native attachments must not upload")),
           }),

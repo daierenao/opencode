@@ -39,6 +39,15 @@ describe("message-file", () => {
         mention: { text: "@spec.pdf", start: 0, end: 9 },
       }),
     ).toBe(true)
+    expect(
+      attached({
+        data: "SUQz",
+        mime: "audio/mpeg",
+        source: { type: "inline" },
+        name: "clip.mp3",
+        mention: { text: "@clip.mp3", start: 0, end: 9 },
+      }),
+    ).toBe(true)
   })
 
   test("deduplicates repeated mentions of the same attached media", () => {

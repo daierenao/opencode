@@ -449,6 +449,44 @@ describe("extractPromptFromMessage", () => {
       },
     ])
   })
+
+  test("restores a mentioned inline audio file as an attachment rather than a workspace file", () => {
+    const message = {
+      id: "msg_audio",
+      type: "user",
+      text: "Explain @clip.mp3",
+      files: [
+        {
+          data: "SUQz",
+          mime: "audio/mpeg",
+          source: { type: "inline" },
+          name: "clip.mp3",
+          mention: { start: 8, end: 17, text: "@clip.mp3" },
+        },
+      ],
+      time: { created: 1 },
+    } satisfies SessionMessageUser
+
+    expect(extractPromptFromMessage(message)).toEqual([
+      { type: "text", content: "Explain ", start: 0, end: 8 },
+      {
+        type: "attachment",
+        attachmentID: "msg_audio:file:0",
+        filename: "clip.mp3",
+        mime: "audio/mpeg",
+        content: "@clip.mp3",
+        start: 8,
+        end: 17,
+      },
+      {
+        type: "image",
+        id: "msg_audio:file:0",
+        filename: "clip.mp3",
+        mime: "audio/mpeg",
+        blob: { id: "data:audio/mpeg;base64,SUQz", url: "data:audio/mpeg;base64,SUQz" },
+      },
+    ])
+  })
 })
 
 describe("attachmentMentionLabels", () => {

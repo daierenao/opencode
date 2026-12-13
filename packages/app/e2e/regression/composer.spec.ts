@@ -1789,6 +1789,46 @@ test("shows the dropzone and attaches a dropped file", async ({ page }) => {
   await expect(page.locator('[data-component="composer-attachments"]')).toContainText("dropzone.txt")
 })
 
+test("keeps a dropped MP3 inline when the model reads audio", async ({ page }) => {
+  const writes: { path: string; directory: string; body: string }[] = []
+  const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
+
+  const view = await openSession(page, {
+    name: "ComposerAudioAttachment",
+    provider: provider({
+      id: "audio-model",
+      name: "Audio Model",
+      capabilities: { tools: true, input: ["text", "image", "audio", "pdf"], output: ["text"] },
+    }),
+    onFileWrite: (write) => void writes.push(write),
+    onPrompt: (input) => void prompts.push(input.body),
+  })
+
+  const transfer = await page.evaluateHandle(() => {
+    const value = new DataTransfer()
+    // An ID3v2 tag followed by one MPEG frame header.
+    const bytes = new Uint8Array([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0, 0xff, 0xfb, 0x90, 0])
+    value.items.add(new File([bytes], "sample.mp3", { type: "audio/mpeg" }))
+
+    return value
+  })
+
+  await view.editor.dispatchEvent("drop", { dataTransfer: transfer })
+  await expect(page.locator('[data-component="composer-attachments"]')).toContainText("sample.mp3")
+
+  await view.editor.click()
+  await page.keyboard.type("What is in this clip?")
+  await page.keyboard.press("Enter")
+
+  await expect.poll(() => prompts.length).toBe(1)
+  // Audio the model reads natively travels inline, so nothing is uploaded and no path is attached.
+  expect(writes).toEqual([])
+  expect(prompts[0]?.files).toEqual([
+    { uri: expect.stringMatching(/^data:audio\/mpeg;base64,/), name: "sample.mp3" },
+  ])
+  expect(prompts[0]?.text).not.toContain("Attached file:")
+})
+
 test("an attachment pasted mid-sentence leaves the text and the caret where they were", async ({ page }) => {
   const { editor } = await openDraft(page, {
     name: "ComposerDraft",

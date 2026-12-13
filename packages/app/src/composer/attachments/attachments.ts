@@ -355,6 +355,31 @@ function dragType(data: DataTransfer | null) {
 
 const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
+// The audio containers the server forwards to the model as message content; the audio subset of
+// `Mime.audioVideo` in packages/core/src/mime.ts.
+const audioMimes = new Set([
+  "audio/wav",
+  "audio/mpeg",
+  "audio/aiff",
+  "audio/aac",
+  "audio/ogg",
+  "audio/flac",
+  "audio/mp4",
+])
+
+// Browsers and operating systems report several aliases for one audio container, so a file's own
+// type is normalized before anything decides whether it travels inline.
+const audioAliases = new Map([
+  ["audio/mp3", "audio/mpeg"],
+  ["audio/wave", "audio/wav"],
+  ["audio/x-wav", "audio/wav"],
+  ["audio/x-aiff", "audio/aiff"],
+  ["audio/x-aac", "audio/aac"],
+  ["audio/x-flac", "audio/flac"],
+  ["audio/m4a", "audio/mp4"],
+  ["audio/x-m4a", "audio/mp4"],
+])
+
 // The server rejects inline attachments above this size, so larger media takes the path route.
 const MAX_INLINE_BYTES = 20 * 1024 * 1024
 
@@ -364,14 +389,26 @@ function native(mime: string, input: AttachmentDestination["input"]) {
 
   if (mime === "application/pdf") return input.pdf
 
+  if (audioMimes.has(mime)) return input.audio
+
   return false
 }
 
-const imageExtensions = new Map([
+const mediaExtensions = new Map([
+  ["aac", "audio/aac"],
+  ["aif", "audio/aiff"],
+  ["aiff", "audio/aiff"],
+  ["flac", "audio/flac"],
   ["gif", "image/gif"],
   ["jpeg", "image/jpeg"],
   ["jpg", "image/jpeg"],
+  ["m4a", "audio/mp4"],
+  ["mp3", "audio/mpeg"],
+  ["oga", "audio/ogg"],
+  ["ogg", "audio/ogg"],
+  ["pdf", "application/pdf"],
   ["png", "image/png"],
+  ["wav", "audio/wav"],
   ["webp", "image/webp"],
 ])
 
@@ -388,12 +425,13 @@ const textMimes = new Set([
 // Text-like files normalize to text/plain so the chip labels them as text; every other file keeps
 // a binary type. Delivery is decided separately: native media inline, everything else by path.
 async function attachmentMime(file: File) {
-  const type = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? ""
+  const raw = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? ""
+  const type = audioAliases.get(raw) ?? raw
 
-  if (imageMimes.has(type) || type === "application/pdf") return type
+  if (imageMimes.has(type) || type === "application/pdf" || audioMimes.has(type)) return type
   const index = file.name.lastIndexOf(".")
   const suffix = index === -1 ? "" : file.name.slice(index + 1).toLowerCase()
-  const fallback = imageExtensions.get(suffix) ?? (suffix === "pdf" ? "application/pdf" : undefined)
+  const fallback = mediaExtensions.get(suffix)
 
   if ((!type || type === "application/octet-stream") && fallback) return fallback
 

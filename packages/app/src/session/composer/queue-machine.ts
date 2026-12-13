@@ -970,7 +970,7 @@ export function isComposerAttachment(file: PromptAttachment) {
 
   if (!file.mention) return true
 
-  return file.mime.startsWith("image/") || file.mime === "application/pdf"
+  return file.mime.startsWith("image/") || file.mime.startsWith("audio/") || file.mime === "application/pdf"
 }
 
 function promptText(prompt: Prompt) {

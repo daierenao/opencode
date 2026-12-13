@@ -5,7 +5,14 @@ import { extractPromptFromMessage } from "@/composer/prompt"
 import { blobDataUrl, setMediaBlobLoader } from "@/runtime/persistence/drafts"
 import { buildPromptRequest } from "@/composer/request"
 import { undoQueuedPrompt } from "./queue"
-import { isPristine, queuedPrompt, queuedPromptAttachments, queuedPromptRows, type SentEdit } from "./queue-machine"
+import {
+  isComposerAttachment,
+  isPristine,
+  queuedPrompt,
+  queuedPromptAttachments,
+  queuedPromptRows,
+  type SentEdit,
+} from "./queue-machine"
 
 const queued = [
   {
@@ -271,6 +278,30 @@ describe("queuedPromptAttachments", () => {
       },
     ])
     expect(queuedPromptRows([item])[0]?.attachments).toBe(3)
+  })
+
+  test("keeps a mentioned inline audio file as a composer attachment", () => {
+    const clip = {
+      data: "SUQz",
+      mime: "audio/mpeg",
+      source: { type: "inline" as const },
+      name: "clip.mp3",
+      mention: { start: 8, end: 17, text: "@clip.mp3" },
+    }
+
+    const item = { ...queued[0], payload: { text: "Explain @clip.mp3", files: [clip] } } satisfies SessionInboxInfo
+
+    expect(isComposerAttachment(clip)).toBe(true)
+    expect(queuedPromptAttachments(item)).toEqual([
+      {
+        type: "image",
+        id: "msg_original:file:0",
+        filename: "clip.mp3",
+        mime: "audio/mpeg",
+        blob: { id: "data:audio/mpeg;base64,SUQz", url: "data:audio/mpeg;base64,SUQz" },
+      },
+    ])
+    expect(queuedPromptRows([item])[0]?.attachments).toBe(1)
   })
 
   test("restores app, TUI, and path attachment mentions as structured pills for queue edits", () => {

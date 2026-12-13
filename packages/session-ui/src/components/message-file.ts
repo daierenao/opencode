@@ -9,7 +9,7 @@ export function attached(file: PromptAttachment) {
 
   if (!file.mention) return true
 
-  return file.mime.startsWith("image/") || file.mime === "application/pdf"
+  return file.mime.startsWith("image/") || file.mime.startsWith("audio/") || file.mime === "application/pdf"
 }
 
 export function deduplicateAttached<T extends PromptAttachment>(files: readonly T[]) {

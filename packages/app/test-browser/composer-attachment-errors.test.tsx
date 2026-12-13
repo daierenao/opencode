@@ -44,7 +44,7 @@ function setup(options: { readClipboardImage?: () => Promise<File | null> } = {}
       setDraggingType() {},
       directory: () => "/repo",
       destination: () => ({
-        input: { image: true, pdf: true },
+        input: { image: true, pdf: true, audio: false },
         local: false,
         upload: () => Promise.reject(new Error("inline images must not upload")),
       }),
