@@ -64,7 +64,8 @@ const result = await Effect.runPromise(
 
 `input` and `output` accept either an Effect Schema or a render-only JSON Schema document. Effect Schema input is
 decoded before `execute`; Effect Schema output is decoded and safely copied before the program sees it. JSON Schemas
-only shape the model-visible signature. Without `output`, the signature uses `Promise<void>`.
+only shape the model-visible signature. Without `output`, the signature uses `Promise<void>` and the result reaches the
+program as `null`.
 
 Descriptions and schemas are model-visible contracts. Authorization belongs in `execute`.
 

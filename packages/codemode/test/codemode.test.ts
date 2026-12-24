@@ -653,6 +653,21 @@ describe("CodeMode schema flexibility", () => {
     expect(observed).toStrictEqual([{ id: 42 }])
   })
 
+  test("a tool result without a JSON value reaches the program as null", async () => {
+    const call = Tool.make({
+      description: "Return nothing",
+      input: { type: "object" },
+      execute: () => Effect.sync(() => undefined),
+    })
+    const runtime = CodeMode.make({ tools: { adapter: { call } } })
+
+    const result = await Effect.runPromise(
+      runtime.execute(`const result = await tools.adapter.call({}); return { result, isNull: result === null }`),
+    )
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.value).toStrictEqual({ result: null, isNull: true })
+  })
+
   test("outbound tool arguments follow JSON serialization semantics", async () => {
     const observed: Array<unknown> = []
     const call = Tool.make({

@@ -826,12 +826,13 @@ export const globals = <R>(
       }),
     )
 
-  // The same round trip a tool result would take through text: exact JSON.stringify semantics.
+  // The same round trip a tool result would take through text: JSON.stringify semantics, except a result with no JSON
+  // form (undefined, a function, a symbol) becomes null so the program never receives a bare undefined.
   const output = (name: string, tool: Tool<R>, raw: unknown) =>
     Effect.try({
-      try: (): Json | undefined => {
+      try: (): Json => {
         const text = JSON.stringify(decodeToolOutput(tool, raw))
-        return text === undefined ? undefined : JSON.parse(text)
+        return text === undefined ? null : JSON.parse(text)
       },
       catch: (cause) => toolRuntimeError("InvalidToolOutput", `Invalid output from tool '${name}': ${cause}`),
     })
