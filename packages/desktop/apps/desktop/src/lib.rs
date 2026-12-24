@@ -437,6 +437,10 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
         .ambient_fps(AMBIENT_FPS)
         .reveal_fps(REVEAL_FPS)
         .unfocused_fps(UNFOCUSED_FPS)
+        // Drain queued keyboard input on receipt (including synthetic X11/XTEST bursts) instead
+        // of waiting for the next display-paced frame; visual updates still present on the
+        // normal frame cadence.
+        .keyboard_dispatch(rune::KeyboardDispatch::Immediate)
         // Windows: opt into Rune's drag-only synchronized resize path so top/left-edge drags
         // keep text anchored instead of lurching and right/bottom expansion stays in step with
         // the border instead of exposing a black gap (`RUNE_RESIZE_SYNC=0` stays an
