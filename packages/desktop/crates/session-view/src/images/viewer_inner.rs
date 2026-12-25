@@ -330,13 +330,14 @@ pub(super) fn apply_resolution_event(
     ev: ResolutionEvent,
     nat: Option<[u32; 2]>,
 ) -> (bool, bool) {
+    let display = store.display_retention();
     let mut size_changed = false;
     let promoted = store.viewing.as_mut().is_some_and(|v| {
         let before = natural_of(v);
         if v.natural.is_none() {
             v.natural = nat;
         }
-        let did = v.resolution.step(ev);
+        let did = v.resolution.step(ev, display);
         size_changed = natural_of(v) != before;
         did || size_changed
     });

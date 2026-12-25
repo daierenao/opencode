@@ -10,6 +10,7 @@ use rune::{Cx, El, Image, Spring, SpringPair, Transition, Tx, el};
 use opencode_kit::model::Attachment;
 
 use super::Dragged;
+use super::cache::{Retention, materialize_cpu_viewer};
 use crate::TimelineHost;
 use crate::palette::Pal;
 
@@ -38,10 +39,11 @@ enum ResolutionEvent {
 }
 
 impl Resolution {
-    pub(crate) fn new(full: Image, fallback: Image) -> Self {
+    pub(crate) fn new(full: Image, fallback: Image, display: Retention) -> Self {
         // Start the GPU upload as soon as decoding finishes, before swapping out the thumbnail.
         full.warm();
         if full.is_ready() {
+            materialize_cpu_viewer(&full, display);
             if full.error().is_none() {
                 Self::Ready(full)
             } else {
@@ -52,23 +54,23 @@ impl Resolution {
         }
     }
 
-    pub(crate) fn from_load(load: super::FullLoad, fallback: Image) -> Self {
+    pub(crate) fn from_load(load: super::FullLoad, fallback: Image, display: Retention) -> Self {
         match load {
-            super::FullLoad::Image(full) => Self::new(full, fallback),
+            super::FullLoad::Image(full) => Self::new(full, fallback, display),
             super::FullLoad::Fetching => Self::Fetching { fallback },
             super::FullLoad::Unavailable => Self::Ready(fallback),
         }
     }
 
     /// Steps the promotion state machine. Returns `true` when the displayed image changed.
-    fn step(&mut self, event: ResolutionEvent) -> bool {
+    fn step(&mut self, event: ResolutionEvent, display: Retention) -> bool {
         match (self, event) {
             (slot @ Self::Fetching { .. }, ResolutionEvent::Refetched(load)) => {
                 let Self::Fetching { fallback } = slot else {
                     return false;
                 };
                 let is_image = matches!(load, super::FullLoad::Image(_));
-                let next = Self::from_load(load, fallback.clone());
+                let next = Self::from_load(load, fallback.clone(), display);
                 let promoted = is_image && matches!(next, Self::Ready(_));
                 *slot = next;
                 promoted
@@ -80,6 +82,7 @@ impl Resolution {
                 if !full.is_ready() {
                     return false;
                 }
+                materialize_cpu_viewer(full, display);
                 let next = if full.error().is_none() {
                     full.clone()
                 } else {
@@ -127,12 +130,13 @@ impl Viewing {
         fallback: Image,
         strip: Option<GalleryStrip>,
     ) -> Self {
+        let display = store.display_retention();
         let load = store.full_load(&file);
         let natural = store.natural_size(&file);
         Self {
             id,
             name: file.name.clone(),
-            resolution: Resolution::from_load(load, fallback),
+            resolution: Resolution::from_load(load, fallback, display),
             natural,
             dragged: Dragged::File(file),
             strip,
@@ -150,12 +154,13 @@ impl Viewing {
         fallback_nat: Option<[u32; 2]>,
         strip: Option<GalleryStrip>,
     ) -> Self {
+        let display = md.display_retention();
         let load = md.full_load(directory.as_deref(), &src);
         let natural = md.natural_size(directory.as_deref(), &src).or(fallback_nat);
         Self {
             id,
             name,
-            resolution: Resolution::from_load(load, fallback),
+            resolution: Resolution::from_load(load, fallback, display),
             natural,
             dragged: Dragged::Markdown { directory, src },
             strip,

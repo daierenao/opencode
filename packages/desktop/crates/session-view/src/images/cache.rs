@@ -550,6 +550,19 @@ pub(crate) fn load_full(cache: &ImageCache, bytes: Arc<[u8]>, display: Retention
     cache.load(bytes)
 }
 
+/// Materializes a ready full-resolution image's CPU mip chain once for a CPU-rendered viewer.
+///
+/// Rune's lazy browser `ImageBitmap` serves scaled mips through `WebBitmap::scaled_cache`, which
+/// holds one level. Zooming an open image asks for two levels, so the cache evicts one on every
+/// frame and both are re-read from the browser (`anomalyco/opencode#75472`). Reading mip 0 once
+/// materializes the chain in memory and closes the bitmap, so CPU painting uses cached mips.
+pub(crate) fn materialize_cpu_viewer(image: &Image, display: Retention) {
+    if display != Retention::Cpu || !image.is_ready() || image.error().is_some() {
+        return;
+    }
+    let _ = image.with_mip(0, |_, _, _| ());
+}
+
 /// Unified per-ref entry state inside `MediaStore`.
 pub(crate) enum RefSlot {
     /// Encoded bytes kept without decoded CPU pixels; re-decodes without refetching.

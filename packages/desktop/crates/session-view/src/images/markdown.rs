@@ -349,7 +349,7 @@ impl MdStore {
         self.clock.begin_frame();
     }
 
-    fn display_retention(&self) -> Retention {
+    pub(super) fn display_retention(&self) -> Retention {
         match crate::style::render_tier() {
             Some(_) => Retention::current(),
             None => self.display.get(),
