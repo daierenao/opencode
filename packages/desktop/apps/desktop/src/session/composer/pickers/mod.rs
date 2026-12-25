@@ -217,8 +217,11 @@ impl PickerHost for App {
             workspace,
             accounts,
             has_go: group.has_go(),
-            go_usage: rune::Tracked::untracked(&self.plugins).go_usage(),
+            go_usage: self.picker_go_usage(),
         })
+    }
+    fn picker_go_usage(&self) -> Option<GoUsage> {
+        rune::Tracked::untracked(&self.plugins).go_usage()
     }
     fn picker_activate_account(&mut self, account_id: &str, label: &str, _tx: &mut Tx) {
         self.activate_provider_account(opencode_i18n::t!("provider.connect.opencode.name"), account_id, label);

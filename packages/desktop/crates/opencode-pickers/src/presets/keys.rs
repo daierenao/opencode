@@ -191,6 +191,10 @@ fn handle_ops(s: &mut dyn ops::PresetOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
 
+    if s.header_menu_key(ev, tx) {
+        return true;
+    }
+
     // The model command closes the menu it opened.
     if opencode_ui::keymap::base::Bind::Model.matches_tx(ev, tx) {
         s.close_picker_with(menu::CloseReason::Escape, tx);

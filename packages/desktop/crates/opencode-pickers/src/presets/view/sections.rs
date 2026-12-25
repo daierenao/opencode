@@ -28,6 +28,8 @@ fn list_section_inner(
     active: Option<&Row<'_>>,
     current: Option<&Preset>,
     max_h: f32,
+    go_usage: Option<crate::GoUsage>,
+    go_meter: &dyn Fn(&crate::GoUsage, Option<String>) -> El,
     render_row: &dyn Fn(PresetRowData<'_>) -> El,
 ) -> El {
     let (_, speed_rest) = speed_query(query);
@@ -99,27 +101,47 @@ fn list_section_inner(
                     let h = heading_height(index);
                     // The section bounds push the pinned heading out as the next one arrives.
                     // Keep the scroll anchor on the section's unpinned origin when starring.
-                    let mut group = col().key(heading_key(*heading)).role("group").label(label.clone()).w_full().child(
-                        row()
-                            .key("heading")
-                            .sticky_top(0.0)
-                            .fill(p.layer1)
-                            .w_full()
-                            .h(h)
-                            .px(8.0)
-                            .pb(7.0)
-                            .items_end()
+                    let mut heading_row = row()
+                        .key("heading")
+                        .sticky_top(0.0)
+                        .fill(p.layer1)
+                        .w_full()
+                        .h(h)
+                        .px(8.0)
+                        .pb(7.0)
+                        .items_end()
+                        .gap(8.0)
+                        .child(
+                            text(label.clone())
+                                .font(HEADING)
+                                .color(p.muted)
+                                .help_when_truncated(label)
+                                .help_above()
+                                .truncate_fade()
+                                .shrink()
+                                .min_w(0.0),
+                        );
+                    if matches!(heading, Heading::Account("go"))
+                        && let Some(go) = go_usage
+                    {
+                        let first_row = rows.first().map(|r| format!("model-presets-row-{}", r.id));
+                        heading_row = heading_row
+                            .child(el().grow(1.0).min_w(0.0))
                             .child(
-                                text(label.clone())
-                                    .font(HEADING)
-                                    .color(p.muted)
-                                    .help_when_truncated(label)
-                                    .help_above()
-                                    .truncate_fade()
+                                row()
+                                    .key("preset-go-meter")
+                                    .h(14.0)
+                                    .center_y()
                                     .shrink()
-                                    .min_w(0.0),
-                            ),
-                    );
+                                    .child(go_meter(&go, first_row)),
+                            );
+                    }
+                    let mut group = col()
+                        .key(heading_key(*heading))
+                        .role("group")
+                        .label(label.clone())
+                        .w_full()
+                        .child(heading_row);
                     y += h;
                     let mut skipped = None;
                     for (idx, r) in rows.iter().enumerate() {
@@ -227,6 +249,7 @@ fn list_section_inner(
     opencode_ui::scroller::scroller("model-presets-scroll").hidden(viewport, body)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn list_section<S: PickerHost>(
     s: &S,
     p: &Pal,
@@ -234,10 +257,21 @@ pub(super) fn list_section<S: PickerHost>(
     entry_list: &[Entry<'_>],
     active: Option<&Row<'_>>,
     current: Option<&Preset>,
+    go_usage: Option<crate::GoUsage>,
     max_h: f32,
 ) -> El {
     let pk = s.pickers();
     let numbers = s.picker_number_hints() && !pk.preset_menu.drag.engaged();
+    let go_meter = |go: &crate::GoUsage, first_row: Option<String>| {
+        crate::workspace::go_meter_menu::<S>(
+            s,
+            p,
+            go,
+            "model-presets-scroll",
+            "model-presets-search",
+            first_row,
+        )
+    };
     let list = list_section_inner(
         p,
         pk,
@@ -246,6 +280,8 @@ pub(super) fn list_section<S: PickerHost>(
         active,
         current,
         max_h,
+        go_usage,
+        &go_meter,
         &|mut data| {
             if !numbers {
                 data.number = None;

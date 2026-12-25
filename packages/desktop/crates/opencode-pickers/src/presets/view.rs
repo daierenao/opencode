@@ -161,7 +161,12 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     let sel = s.selection();
     let label = trigger_label(s.pickers(), &sel.model);
     let open = s.pickers().open() == Some(Kind::Model);
-    let button = trigger_inner(p, label, chevron, open, s.picker_uses_drawer(Kind::Model));
+    let go_tip = if label.go {
+        s.picker_go_usage().map(|go| (go, crate::wall_ms()))
+    } else {
+        None
+    };
+    let button = trigger_inner(p, label, chevron, open, s.picker_uses_drawer(Kind::Model), go_tip);
     button.on_press(|s: &mut S, tx: &mut Tx| {
         let pointer = !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(Kind::Model.key());
         let gesture = if pointer {
@@ -174,7 +179,14 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     })
 }
 
-fn trigger_inner(p: &Pal, label: TriggerLabel<'_>, chevron: bool, open: bool, drawer: bool) -> El {
+fn trigger_inner(
+    p: &Pal,
+    label: TriggerLabel<'_>,
+    chevron: bool,
+    open: bool,
+    drawer: bool,
+    go_tip: Option<(crate::GoUsage, i64)>,
+) -> El {
     let TriggerLabel { name, provider, full, go, effort, speed } = label;
     let has_trailing = effort.is_some() || speed.is_some();
     let mut current = crate::view::model_path(full, &name);
@@ -216,10 +228,16 @@ fn trigger_inner(p: &Pal, label: TriggerLabel<'_>, chevron: bool, open: bool, dr
     if open {
         button = button.fill(p.pressed).hover(Color::TRANSPARENT);
     } else {
-        button = button
+        let mut with_help = button
             .help(current)
             .help_above()
             .help_keys(opencode_ui::keymap::Bind::Model.keycaps());
+        if let Some((go, now_ms)) = go_tip {
+            for row in crate::go_meter::help_rows(&go, now_ms) {
+                with_help = with_help.help_row(row);
+            }
+        }
+        button = with_help;
     }
     button
 }
@@ -264,6 +282,7 @@ mod layer_ops {
         pub(super) entry_list: &'a [Entry<'b>],
         pub(super) active: Option<&'a Row<'b>>,
         pub(super) current: Option<&'a Preset>,
+        pub(super) go_usage: Option<crate::GoUsage>,
         pub(super) scroll_max_h: f32,
     }
 
@@ -311,6 +330,7 @@ mod layer_ops {
                 args.entry_list,
                 args.active,
                 args.current,
+                args.go_usage,
                 args.scroll_max_h,
             )
         }
@@ -318,7 +338,9 @@ mod layer_ops {
             tune::tune_bar::<S>(self, p, row, offered, menu_w)
         }
         fn wire_surface(&self, surface: El) -> El {
-            surface.on_press(|_: &mut S| {})
+            surface
+                .on_press(|_: &mut S| {})
+                .on_key(crate::workspace::header_menu_key::<S>)
         }
         fn speed_submenu(&self, p: &Pal, args: SpeedSubmenuArgs<'_, '_>) -> El {
             tune::speed_submenu::<S>(
@@ -348,6 +370,11 @@ fn layer_inner(
     let scroll_max_h = LIST_MAX_H.min(win_h * 0.5).max(120.0);
 
     let sel = s.selection();
+    let go_usage = s.picker_go_usage();
+    let go_stamp = go_usage.map(|g| {
+        let window = |w: crate::GoWindow| (w.percent.to_bits(), w.limited, w.resets_at);
+        (window(g.rolling), window(g.weekly), window(g.monthly))
+    });
     let inputs = (
         host_type,
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -361,6 +388,7 @@ fn layer_inner(
         (menu_w.to_bits(), scroll_max_h.to_bits()),
         (&sel.agent, &sel.model, sel.effort as u8),
         ops.number_hints(),
+        go_stamp,
     );
     let mut open_submenu: Option<(Row<'_>, Vec<Speed>)> = None;
     // Memoize the clipped interior (leaving the outer `"model-presets"` surface and
@@ -390,6 +418,7 @@ fn layer_inner(
                 entry_list: &entry_list,
                 active,
                 current: current.as_ref(),
+                go_usage,
                 scroll_max_h,
             },
         );

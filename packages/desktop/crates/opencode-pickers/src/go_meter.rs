@@ -3,6 +3,7 @@
 
 pub use opencode_ui::go_meter::{
     GoMeterStatus, GoRow, GoUsage, GoWindow, GoWindowKind, format_clock, format_duration, go_meter, go_rows,
+    help_rows,
 };
 use opencode_ui::palette::Pal;
 use rune::{El, Tx};
@@ -16,16 +17,21 @@ pub(super) fn trigger<S: PickerHost>(
     go: &GoUsage,
     now_ms: i64,
     open: bool,
+    scroll_key: &'static str,
     first_row_key: Option<String>,
 ) -> El {
     let mut btn = opencode_ui::go_meter::trigger::<S>(p, "go-meter-trigger", go, now_ms, open, |s: &mut S, tx: &mut Tx| {
         tx.instant();
         dispatch_header_menu(s, HeaderMenuEvent::ToggleGo, tx);
-    });
-    if let Some(scroll_key) = first_row_key {
+    })
+    .help_above();
+    for row in help_rows(go, now_ms) {
+        btn = btn.help_row(row);
+    }
+    if let Some(first_row) = first_row_key {
         btn = btn.on_focus_change(move |_: &mut S, focused: bool, tx: &mut Tx| {
             if focused && tx.focus_visible() {
-                tx.scroll_into_view_in("picker-scroll", scroll_key.clone());
+                tx.scroll_into_view_in(scroll_key, first_row.clone());
             }
             tx.live_only();
         });

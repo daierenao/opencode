@@ -184,6 +184,11 @@ pub trait PickerHost: Sized + 'static {
     /// OpenCode workspace header data (active sign-in accounts, Go badge, Go usage meter) for the
     /// model picker (`opencode#66848`, `opencode#66849`).
     fn picker_workspace_header(&self) -> Option<super::WorkspaceHeaderInfo> { None }
+    /// OpenCode Go allowance windows for the unified model picker's Go meter and the composer model
+    /// chip's hover help (`opencode#66849`).
+    fn picker_go_usage(&self) -> Option<super::GoUsage> {
+        self.picker_workspace_header().and_then(|info| info.go_usage)
+    }
     /// Switches the active OpenCode account from the model picker's account menu (`opencode#66848`).
     fn picker_activate_account(&mut self, _account_id: &str, _label: &str, _tx: &mut Tx) {}
     /// Opens Connect for OpenCode from the model picker (`accounts == false`: Add account;

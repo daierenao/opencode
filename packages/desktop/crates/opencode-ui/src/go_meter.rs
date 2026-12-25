@@ -165,6 +165,15 @@ pub fn go_rows(go: &GoUsage) -> [GoRow; 3] {
     ]
 }
 
+/// One tooltip line per Go window: its label, percent used, and reset countdown.
+pub fn help_rows(go: &GoUsage, now_ms: i64) -> [String; 3] {
+    go_rows(go).map(|r| {
+        let used = opencode_i18n::t!("usage.go.used", percent = r.meter.percent.round() as i64);
+        let resets = opencode_i18n::t!("usage.go.resetsIn", duration = format_duration(r.meter.resets_at, now_ms));
+        format!("{}: {used} · {resets}", window_label(r.window))
+    })
+}
+
 /// The Go meter summary (`goMeter`, `usage/limits.ts:142-149`): Go refuses requests until the last
 /// limited window resets; otherwise reads the highest window's percentage.
 pub fn go_meter(go: &GoUsage) -> GoMeterStatus {

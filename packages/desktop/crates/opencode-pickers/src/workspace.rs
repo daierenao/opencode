@@ -285,12 +285,12 @@ fn lead_header_frame(p: &Pal, account_el: El, go_el: Option<El>, item: &Item) ->
 mod header_ops {
     use opencode_ui::palette::Pal;
     use opencode_ui::popover::{self as pop, MENU};
-    use rune::{El, Tx};
+    use rune::{Align, El, Tx};
     use rune_knobs::Knobs;
 
     use super::super::go_meter::{self, GoUsage};
     use super::super::{PickerHost, Pickers};
-    use super::{HeaderMenuEvent, WorkspaceAccount, dispatch_header_menu};
+    use super::{HeaderMenu, HeaderMenuEvent, WorkspaceAccount, attach_header_popover, dispatch_header_menu};
 
     pub(super) enum AccountPick {
         Account { account: WorkspaceAccount, is_active: bool },
@@ -303,8 +303,16 @@ mod header_ops {
         fn now_ms(&self) -> i64;
         fn wire_account_trigger(&self, btn: El, first_row_key: Option<String>) -> El;
         fn close_scrim(&self, key: &'static str) -> El;
-        fn wire_popover_escape(&self, surface: El, return_key: &'static str) -> El;
-        fn go_trigger(&self, p: &Pal, go: &GoUsage, now_ms: i64, open: bool, first_row_key: Option<String>) -> El;
+        fn wire_popover_escape(&self, surface: El, return_key: &'static str, search_key: &'static str) -> El;
+        fn go_trigger(
+            &self,
+            p: &Pal,
+            go: &GoUsage,
+            now_ms: i64,
+            open: bool,
+            scroll_key: &'static str,
+            first_row_key: Option<String>,
+        ) -> El;
         fn go_popover(&self, p: &Pal, go: &GoUsage, now_ms: i64, view_all_active: bool) -> El;
         fn menu_option(&self, p: &Pal, opt: pop::Opt, idx: usize, pick: AccountPick) -> El;
         fn menu_surface(&self, p: &Pal) -> El;
@@ -336,17 +344,25 @@ mod header_ops {
                 dispatch_header_menu(s, HeaderMenuEvent::Close, tx);
             })
         }
-        fn wire_popover_escape(&self, surface: El, return_key: &'static str) -> El {
+        fn wire_popover_escape(&self, surface: El, return_key: &'static str, search_key: &'static str) -> El {
             surface.on_escape(move |s: &mut S, tx: &mut Tx| {
                 tx.instant();
                 dispatch_header_menu(s, HeaderMenuEvent::Close, tx);
-                if tx.focused() != Some("picker-search") {
+                if tx.focused() != Some(search_key) {
                     tx.return_focus(return_key, tx.focus_visible());
                 }
             })
         }
-        fn go_trigger(&self, p: &Pal, go: &GoUsage, now_ms: i64, open: bool, first_row_key: Option<String>) -> El {
-            go_meter::trigger::<S>(p, go, now_ms, open, first_row_key)
+        fn go_trigger(
+            &self,
+            p: &Pal,
+            go: &GoUsage,
+            now_ms: i64,
+            open: bool,
+            scroll_key: &'static str,
+            first_row_key: Option<String>,
+        ) -> El {
+            go_meter::trigger::<S>(p, go, now_ms, open, scroll_key, first_row_key)
         }
         fn go_popover(&self, p: &Pal, go: &GoUsage, now_ms: i64, view_all_active: bool) -> El {
             go_meter::popover::<S>(p, go, now_ms, view_all_active)
@@ -378,6 +394,43 @@ mod header_ops {
             pop::surface::<S>(p, MENU, "model-account-menu", opencode_i18n::t!("settings.providers.account.group"))
         }
     }
+
+    pub(super) fn go_meter_menu_ops(
+        s: &dyn HeaderOps,
+        p: &Pal,
+        go: &GoUsage,
+        scroll_key: &'static str,
+        search_key: &'static str,
+        first_row_key: Option<String>,
+    ) -> El {
+        let go_open = matches!(s.pickers().header_menu, HeaderMenu::GoUsage { .. });
+        let now_ms = s.now_ms();
+        let mut trigger = s.go_trigger(p, go, now_ms, go_open, scroll_key, first_row_key);
+        if let HeaderMenu::GoUsage { active: lit } = s.pickers().header_menu {
+            let scrim = s.close_scrim("go-meter-scrim").a11y_hidden();
+            trigger = attach_header_popover(
+                s,
+                trigger,
+                scrim,
+                "go-meter-trigger",
+                Align::End,
+                search_key,
+                s.go_popover(p, go, now_ms, lit == Some(0)),
+            );
+        }
+        trigger
+    }
+
+    pub(super) fn go_meter_menu<S: PickerHost>(
+        s: &S,
+        p: &Pal,
+        go: &GoUsage,
+        scroll_key: &'static str,
+        search_key: &'static str,
+        first_row_key: Option<String>,
+    ) -> El {
+        go_meter_menu_ops(s, p, go, scroll_key, search_key, first_row_key)
+    }
 }
 
 #[inline(never)]
@@ -387,13 +440,27 @@ fn attach_header_popover(
     scrim: El,
     anchor: &'static str,
     align: Align,
+    search_key: &'static str,
     surface: El,
 ) -> El {
-    let surface = s.wire_popover_escape(surface.escape_band(EscapeBand::POPOVER), anchor);
+    let surface = s.wire_popover_escape(surface.escape_band(EscapeBand::POPOVER), anchor, search_key);
     let placed = pop::place(s.knobs(), surface, anchor, Side::Bottom, align, 6.0);
     target
         .portal(opencode_ui::portal::POPOVERS, scrim)
         .portal(opencode_ui::portal::POPOVERS, placed)
+}
+
+/// The OpenCode Go usage meter and its popover, shared by the full model dialog's header and the
+/// unified model picker's OpenCode Go section heading (`opencode#66849`).
+pub(crate) fn go_meter_menu<S: PickerHost>(
+    s: &S,
+    p: &Pal,
+    go: &GoUsage,
+    scroll_key: &'static str,
+    search_key: &'static str,
+    first_row_key: Option<String>,
+) -> El {
+    header_ops::go_meter_menu(s, p, go, scroll_key, search_key, first_row_key)
 }
 
 #[inline(never)]
@@ -405,7 +472,6 @@ fn lead_header_inner(
     first_row_key: Option<String>,
 ) -> El {
     let accounts_open = matches!(s.pickers().header_menu, HeaderMenu::Accounts { .. });
-    let go_open = matches!(s.pickers().header_menu, HeaderMenu::GoUsage { .. });
     let account_el = match info.accounts.first() {
         Some(active) => {
             let btn = s.wire_account_trigger(
@@ -420,6 +486,7 @@ fn lead_header_inner(
                     scrim,
                     "model-dialog-account",
                     Align::Start,
+                    "picker-search",
                     account_menu_surface(s, p, info, lit),
                 )
             } else {
@@ -428,20 +495,8 @@ fn lead_header_inner(
         }
         None => static_account_face(p, info),
     };
-    let now_ms = s.now_ms();
     let go_el = info.go_usage.as_ref().map(|go| {
-        let mut trigger = s.go_trigger(p, go, now_ms, go_open, first_row_key);
-        if let HeaderMenu::GoUsage { active: lit } = s.pickers().header_menu {
-            let scrim = s.close_scrim("go-meter-scrim").a11y_hidden();
-            trigger = attach_header_popover(
-                s,
-                trigger,
-                scrim,
-                "go-meter-trigger",
-                Align::End,
-                s.go_popover(p, go, now_ms, lit == Some(0)),
-            );
-        }
+        let trigger = header_ops::go_meter_menu_ops(s, p, go, "picker-scroll", "picker-search", first_row_key);
         row().key("go-meter-wrap").pl(8.0).shrink().min_w(0.0).child(trigger)
     });
     lead_header_frame(p, account_el, go_el, item)

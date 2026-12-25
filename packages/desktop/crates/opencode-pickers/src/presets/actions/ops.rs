@@ -3,7 +3,7 @@
 
 use opencode_kit::model::Model;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::Tx;
+use rune::{KeyEvent, Tx};
 
 use super::super::list::CATALOG;
 use super::super::state::{
@@ -26,6 +26,8 @@ pub(in super::super) trait PresetOps: 'static {
     fn close_picker_with(&mut self, reason: menu::CloseReason, tx: &mut Tx);
     fn recent_at_open(&self) -> Vec<String>;
     fn nudge_preset(&mut self, index: usize, delta: i32, tx: &mut Tx);
+    fn picker_go_usage(&self) -> Option<crate::GoUsage>;
+    fn header_menu_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
 }
 
 const _: Option<&dyn PresetOps> = None;
@@ -57,6 +59,14 @@ impl<S: PickerHost> PresetOps for S {
 
     fn nudge_preset(&mut self, index: usize, delta: i32, tx: &mut Tx) {
         super::super::reorder::nudge(self, index, delta, tx);
+    }
+
+    fn picker_go_usage(&self) -> Option<crate::GoUsage> {
+        <S as PickerHost>::picker_go_usage(self)
+    }
+
+    fn header_menu_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        crate::workspace::header_menu_key(self, ev, tx)
     }
 }
 
