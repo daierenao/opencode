@@ -233,4 +233,47 @@ turn.sources = function (messages) {
     return { steps, sources };
 };
 
+// Every turn in `messages` whose assistant replies ran at least one search or page fetch,
+// in chronological order: `{ id, label, sources }`.
+turn.turns = function (messages) {
+    const out = [];
+    let currentId = null;
+    let currentMessages = [];
+    function flush() {
+        if (!currentId || currentMessages.length === 0) {
+            return;
+        }
+        const extracted = turn.sources(currentMessages);
+        if (extracted.steps.length === 0) {
+            return;
+        }
+        const first = extracted.steps[0];
+        const label =
+            first.kind === "search"
+                ? first.query
+                : first.source && first.source.site
+                  ? first.source.site
+                  : "";
+        out.push({ id: currentId, label, sources: extracted });
+    }
+    for (const m of messages) {
+        if (m === null || typeof m !== "object") {
+            continue;
+        }
+        if (m.type === "user") {
+            flush();
+            currentId = typeof m.id === "string" && m.id !== "" ? m.id : null;
+            currentMessages = [];
+        } else if (m.type === "shell") {
+            flush();
+            currentId = null;
+            currentMessages = [];
+        } else if (m.type === "assistant" && currentId !== null) {
+            currentMessages.push(m);
+        }
+    }
+    flush();
+    return out;
+};
+
 module.exports = turn;

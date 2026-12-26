@@ -56,9 +56,8 @@ module.exports = plugin.defineWindow((ctx) => {
         section: "session",
         slash: { name: "btw", arguments: true },
         hidden: true,
-        // Offered only while a session is open in a desktop-width window.
+        // Offered while a session is open.
         requiresSession: true,
-        enabled: () => !Layout.Narrow(),
         run: (input) => getController().run(input),
     });
 
@@ -68,6 +67,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: I18n.T("tab.title"),
         icon: "comment",
         transient: true,
+        mobile: { title: I18n.T("tab.title"), order: 42, kind: "menu", icon: "comment" },
         list: (session, open) => (open.length === 0 ? [] : getController().list(session, open)),
         render: (view, props) => getController().render(view, props),
         label: (view, props) => getController().label(view, props),

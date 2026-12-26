@@ -48,7 +48,32 @@ function create(deps) {
     const MAX_PARENT_HOPS = 32;
     const owners = Object.create(null);
     const ownerOrder = [];
+    const mobileActive = Object.create(null);
+    const mobileActiveOrder = [];
     let prewarmOwners = true;
+
+    function setMobileActive(sid, id) {
+        if (!sid) {
+            return;
+        }
+        if (!id) {
+            if (hasOwn.call(mobileActive, sid)) {
+                delete mobileActive[sid];
+                const idx = mobileActiveOrder.indexOf(sid);
+                if (idx !== -1) {
+                    mobileActiveOrder.splice(idx, 1);
+                }
+            }
+            return;
+        }
+        if (!hasOwn.call(mobileActive, sid)) {
+            mobileActiveOrder.push(sid);
+            if (mobileActiveOrder.length > MAX_OWNERS) {
+                delete mobileActive[mobileActiveOrder.shift()];
+            }
+        }
+        mobileActive[sid] = id;
+    }
 
     function rememberOwner(id, sid) {
         if (!id || !sid) {
@@ -370,6 +395,7 @@ function create(deps) {
                     list.push(entry);
                 });
             } else if (effect.type === "open-tab") {
+                setMobileActive(session, effect.id);
                 Layout.OpenPanel("main", { sessionId: session, instance: effect.id });
             } else if (effect.type === "persist-answer") {
                 update(session, (list) => {
@@ -387,13 +413,19 @@ function create(deps) {
                     }
                 });
             } else if (effect.type === "delete-chat") {
-                update(session, (list) => {
-                    for (let i = list.length - 1; i >= 0; i--) {
-                        if (list[i].id === effect.id) {
-                            list.splice(i, 1);
+                const existing = saved(session);
+                if (existing.some((c) => c.id === effect.id)) {
+                    update(session, (list) => {
+                        for (let i = list.length - 1; i >= 0; i--) {
+                            if (list[i].id === effect.id) {
+                                list.splice(i, 1);
+                            }
                         }
-                    }
-                });
+                    });
+                }
+                if (mobileActive[session] === effect.id) {
+                    setMobileActive(session, null);
+                }
                 forgetOwner(effect.id);
             } else if (effect.type === "generate") {
                 generate(session, effect.target || session, effect.id, effect.attempt, effect.question);
@@ -417,6 +449,77 @@ function create(deps) {
         return sessionMeta(Sessions.Routed());
     }
 
+    function mobileTabs(sessionId) {
+        const strip = stripSession(sessionId);
+        const tabs = [];
+        const seen = Object.create(null);
+        const bySession = Object.create(null);
+        const storedFor = (sid) => (hasOwn.call(bySession, sid) ? bySession[sid] : (bySession[sid] = saved(sid)));
+        const pushTab = (id, sidHint) => {
+            if (!id || hasOwn.call(seen, id)) {
+                return;
+            }
+            const sid = sidHint || owner(strip, id, false);
+            if (!sid) {
+                return;
+            }
+            const title = machine.tab(state, storedFor(sid), sid, id);
+            if (title) {
+                seen[id] = true;
+                tabs.push({ id, sid, title });
+            }
+        };
+        const stored = Layout.StoredPanels(sessionId);
+        if (Array.isArray(stored)) {
+            for (const key of stored) {
+                if (typeof key === "string" && key.startsWith("btw:")) {
+                    pushTab(key.slice(4), null);
+                }
+            }
+        }
+        if (strip) {
+            for (const entry of storedFor(strip)) {
+                if (entry && entry.id) {
+                    pushTab(entry.id, strip);
+                }
+            }
+            const live = state.sessions[strip];
+            if (live) {
+                for (const id of Object.keys(live)) {
+                    pushTab(id, strip);
+                }
+            }
+        }
+        return [strip, tabs];
+    }
+
+    function activeMobileTab(strip, tabs) {
+        if (tabs.length === 0) {
+            return null;
+        }
+        const preferred = strip && hasOwn.call(mobileActive, strip) ? mobileActive[strip] : null;
+        if (preferred) {
+            for (const t of tabs) {
+                if (t.id === preferred) {
+                    return t;
+                }
+            }
+        }
+        return tabs[tabs.length - 1];
+    }
+
+    function removeChat(sessionId, id) {
+        const sid = owner(sessionId, id);
+        delete env.copied[id];
+        delete unread[`${sid}\n${id}`];
+        dispatch(sid, {
+            type: "removed",
+            session: sid,
+            id,
+        });
+        forgetOwner(id);
+    }
+
     const env = {
         I18n,
         Models,
@@ -428,6 +531,16 @@ function create(deps) {
         copied: {},
         refresh,
         unread: (session, id) => unread[`${session}\n${id}`] === true,
+        selectMobile: (session, id) => {
+            const strip = stripSession(session);
+            setMobileActive(strip, id);
+            Layout.OpenPanel("main", { sessionId: strip, instance: id });
+            refresh();
+        },
+        closeMobile: (session, id) => {
+            Layout.ClosePanel("main", { instance: id });
+            removeChat(session, id);
+        },
         retry: (session, id) => {
             const sid = owner(session, id);
             const current = state.sessions[sid] && state.sessions[sid][id];
@@ -517,6 +630,18 @@ function create(deps) {
             return tabs;
         },
         render: (view, props) => {
+            if (props.placement === "mobile") {
+                const [strip, tabs] = mobileTabs(props.sessionId);
+                const current = activeMobileTab(strip, tabs);
+                if (current && props.active) {
+                    const key = `${current.sid}\n${current.id}`;
+                    if (unread[key]) {
+                        delete unread[key];
+                        scheduleRefresh();
+                    }
+                }
+                return getPanel().renderMobile(env, view, props, tabs, current);
+            }
             // Shown on screen, the tab's answer is read (`renderer.tsx`: `btw.seen` while the panel
             // is visible).
             const id = props.instance ?? "";
@@ -531,16 +656,7 @@ function create(deps) {
         label: (view, props) => getPanel().label(env, view, props),
         onClose: (props) => {
             if (props.instance) {
-                const id = props.instance;
-                const sid = owner(props.sessionId, id);
-                delete env.copied[id];
-                delete unread[`${sid}\n${id}`];
-                dispatch(sid, {
-                    type: "removed",
-                    session: sid,
-                    id,
-                });
-                forgetOwner(id);
+                removeChat(props.sessionId, props.instance);
             }
         },
     };

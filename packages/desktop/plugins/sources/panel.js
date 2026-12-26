@@ -71,6 +71,14 @@ function touchSession(env, session) {
                 delete env.state.parsed[k];
             }
         }
+        const turnsOrder = env.state.turnsOrder || (env.state.turnsOrder = []);
+        const turnsIdx = turnsOrder.indexOf(evicted);
+        if (turnsIdx !== -1) {
+            turnsOrder.splice(turnsIdx, 1);
+        }
+        if (env.state.turns) {
+            delete env.state.turns[evicted];
+        }
         env.Server.Invalidate(`/api/session/${evicted}/`);
     }
 }
@@ -439,10 +447,84 @@ function fetchStep(env, view, s) {
     return ui.col({ key: `sources-fetch-${s.id}`, w: "full" }, [row]);
 }
 
-panel.render = function (env, view, props) {
-    const from = props.instance || "";
-    const [sources, generation] = sourcesOf(env, props.sessionId, from);
-    const mode = env.Diagnostics.Get("sources.icons") === "site" ? "site" : "letters";
+// All turns with sources in `session` (up to `MAX_PAGES`), reusing the same bounded cache.
+function turnsOf(env, session) {
+    touchSession(env, session);
+    const s = env.Sessions.Get(session);
+    const version = s ? s.messagesVersion : 0;
+    const turnsMap = env.state.turns || (env.state.turns = {});
+    const cached = turnsMap[session];
+    let path = `/api/session/${session}/message?limit=200&order=desc`;
+    let pageVersion = version;
+    const newest = [];
+    let key = "";
+    let sawLoading = false;
+    for (let page = 0; page < MAX_PAGES; page++) {
+        const res = env.Server.Resource(path, pageVersion);
+        if (res.status === "loading") {
+            sawLoading = true;
+            if (res.generation === 0) {
+                break;
+            }
+        }
+        key = key === "" ? String(res.generation) : `${key}:${res.generation}`;
+        const json = res.json;
+        if (json === null || typeof json !== "object" || !Array.isArray(json.data)) {
+            break;
+        }
+        if (!sawLoading) {
+            for (const m of json.data) {
+                newest.push(m);
+            }
+        }
+        const nextCursor =
+            json.cursor !== null &&
+            typeof json.cursor === "object" &&
+            typeof json.cursor.next === "string" &&
+            json.cursor.next !== ""
+                ? json.cursor.next
+                : null;
+        if (nextCursor === null) {
+            break;
+        }
+        path = `/api/session/${session}/message?limit=200&cursor=${env.Server.EncodeUri(nextCursor)}`;
+        pageVersion = 0;
+    }
+    if (sawLoading) {
+        if (cached) {
+            return [cached.turns, cached.key, false];
+        }
+        return [[], "loading", true];
+    }
+    if (cached && cached.key === key) {
+        return [cached.turns, key, false];
+    }
+    const messages = [];
+    for (let i = newest.length - 1; i >= 0; i--) {
+        messages.push(newest[i]);
+    }
+    const extracted = turn.turns(messages);
+    turnsMap[session] = { key, turns: extracted };
+    const turnsOrder = env.state.turnsOrder || (env.state.turnsOrder = []);
+    moveToBack(turnsOrder, session);
+    while (turnsOrder.length > MAX_CACHED_SESSIONS) {
+        const oldest = turnsOrder.shift();
+        if (oldest !== session) {
+            delete turnsMap[oldest];
+        }
+    }
+    return [extracted, key, false];
+}
+
+function renderSteps(env, view, sources, mode) {
+    const steps = [];
+    for (const s of sources.steps) {
+        steps.push(s.kind === "search" ? search(env, view, s, mode) : fetchStep(env, view, s));
+    }
+    return steps;
+}
+
+function collectViewKey(env, sources, mode) {
     const open = [];
     // What the shown favicons are doing, so the panel rebuilds as each lands or fails.
     const icons = [];
@@ -456,15 +538,178 @@ panel.render = function (env, view, props) {
             }
         }
     }
-    const version = `${generation}:${open.join(",")}:${mode}:${icons.join(",")}:${env.Theme.Current().id}:${env.Theme.IsDark()}:${env.I18n.Locale().id}`;
-    return view.Memo(`sources-${props.sessionId}-${from}`, version, () => {
-        const steps = [];
-        for (const s of sources.steps) {
-            steps.push(s.kind === "search" ? search(env, view, s, mode) : fetchStep(env, view, s));
+    return `${open.join(",")}:${mode}:${icons.join(",")}:${env.Theme.Current().id}:${env.Theme.IsDark()}:${env.I18n.Locale().id}`;
+}
+
+function resolveMobileTurnId(env, sessionId, turns) {
+    const preferred = env.state.active ? env.state.active[sessionId] : null;
+    if (preferred && (turns.length === 0 || turns.some((t) => t.id === preferred))) {
+        return preferred;
+    }
+    const stored = env.Layout ? env.Layout.StoredPanels(sessionId) : null;
+    if (Array.isArray(stored)) {
+        for (let i = stored.length - 1; i >= 0; i--) {
+            const key = stored[i];
+            if (typeof key === "string" && key.startsWith("sources:")) {
+                const id = key.slice(8);
+                if (id && turns.some((t) => t.id === id)) {
+                    return id;
+                }
+            }
         }
+    }
+    return turns.length > 0 ? turns[turns.length - 1].id : "";
+}
+
+function renderMobile(env, view, props) {
+    const sessionId = props.sessionId;
+    const [turns, generation, loading] = turnsOf(env, sessionId);
+    const activeId = resolveMobileTurnId(env, sessionId, turns);
+    const activeTurn = turns.find((t) => t.id === activeId) || null;
+    const sources = activeTurn ? activeTurn.sources : { steps: [], sources: [] };
+    const mode = env.Diagnostics.Get("sources.icons") === "site" ? "site" : "letters";
+    const turnIds = turns.map((t) => `${t.id}:${t.sources.sources.length}`).join(",");
+    const version = `m:${generation}:${loading ? 1 : 0}:${activeId}:${turnIds}:${collectViewKey(env, sources, mode)}`;
+    return view.Memo(`sources-mobile-${sessionId}`, version, () => {
+        const I18n = env.I18n;
+        if (!loading && turns.length === 0) {
+            return ui.col({ key: "session-sources-panel", w: "full", h: "full", fill: "bg-base" }, [
+                ui.col({ key: "sources-mobile-empty", w: "full", grow: 1, center: true, pad: 24 }, [
+                    ui.icon("globe", { size: 20, color: "text-weak" }),
+                    ui.col({ h: 16 }, []),
+                    ui.text(I18n.T("title"), {
+                        size: 13,
+                        weight: "medium",
+                        lineHeight: 18,
+                        color: "text-strong",
+                        wrap: true,
+                        textAlign: "center",
+                    }),
+                    ui.col({ h: 8 }, []),
+                    ui.text(I18n.T("noResults"), {
+                        size: 13,
+                        lineHeight: 20,
+                        tracking: -0.04,
+                        color: "text-weak",
+                        wrap: true,
+                        textAlign: "center",
+                    }),
+                ]),
+            ]);
+        }
+        const chrome = [];
+        if (turns.length > 1) {
+            const pills = [];
+            for (let i = 0; i < turns.length; i++) {
+                const t = turns[i];
+                const selected = t.id === activeId;
+                const count = t.sources.sources.length;
+                const pillText = t.label
+                    ? t.label
+                    : count > 0
+                      ? I18n.T("tab.count", { count: I18n.Number(count) })
+                      : I18n.T("title");
+                const children = [
+                    ui.text(pillText, {
+                        size: 13,
+                        weight: selected ? "medium" : "regular",
+                        lineHeight: 18,
+                        maxW: 200,
+                        color: selected ? "text-chrome" : "text-muted",
+                        truncate: true,
+                    }),
+                ];
+                if (t.label && count > 0) {
+                    children.push(
+                        ui.text(I18n.Number(count), {
+                            size: 12,
+                            weight: "regular",
+                            lineHeight: 16,
+                            tabular: true,
+                            color: "text-faint",
+                        })
+                    );
+                }
+                const targetId = t.id;
+                pills.push(
+                    ui.row(
+                        selected
+                            ? {
+                                  key: `sources-mobile-turn-${targetId}`,
+                                  role: "tab",
+                                  label: pillText,
+                                  h: 32,
+                                  px: 10,
+                                  gap: 6,
+                                  align: "center",
+                                  radius: 6,
+                                  fill: "surface-2",
+                                  selected: true,
+                                  onPress: () => {
+                                      env.setActive(sessionId, targetId);
+                                      env.refresh();
+                                  },
+                              }
+                            : {
+                                  key: `sources-mobile-turn-${targetId}`,
+                                  role: "tab",
+                                  label: pillText,
+                                  h: 32,
+                                  px: 10,
+                                  gap: 6,
+                                  align: "center",
+                                  radius: 6,
+                                  hover: "surface-hover",
+                                  press: "surface-press",
+                                  hoverTransition: "instant",
+                                  onPress: () => {
+                                      env.setActive(sessionId, targetId);
+                                      env.refresh();
+                                  },
+                              },
+                        children
+                    )
+                );
+            }
+            chrome.push(
+                ui.row(
+                    {
+                        key: "sources-mobile-bar",
+                        w: "full",
+                        h: 44,
+                        minH: 44,
+                        px: 12,
+                        gap: 6,
+                        align: "center",
+                        scrollX: true,
+                        dragAxis: "x",
+                    },
+                    pills
+                ),
+                ui.box({ w: "full", h: 1, fill: "border-base" }, [])
+            );
+        }
+        chrome.push(
+            ui.col({ key: "sources-scroll", w: "full", grow: 1, minH: 0, scrollY: true }, [
+                ui.col({ key: "sources-panel", w: "full", gap: 2, pad: 12 }, renderSteps(env, view, sources, mode)),
+            ])
+        );
+        return ui.col({ key: "session-sources-panel", w: "full", h: "full", fill: "bg-base" }, chrome);
+    });
+}
+
+panel.render = function (env, view, props) {
+    if (props.placement === "mobile") {
+        return renderMobile(env, view, props);
+    }
+    const from = props.instance || "";
+    const [sources, generation] = sourcesOf(env, props.sessionId, from);
+    const mode = env.Diagnostics.Get("sources.icons") === "site" ? "site" : "letters";
+    const version = `${generation}:${collectViewKey(env, sources, mode)}`;
+    return view.Memo(`sources-${props.sessionId}-${from}`, version, () => {
         return ui.col({ key: "session-sources-panel", w: "full", h: "full", fill: "bg-base" }, [
             ui.col({ key: "sources-scroll", w: "full", grow: 1, minH: 0, scrollY: true }, [
-                ui.col({ key: "sources-panel", w: "full", gap: 2, pad: 8 }, steps),
+                ui.col({ key: "sources-panel", w: "full", gap: 2, pad: 8 }, renderSteps(env, view, sources, mode)),
             ]),
         ]);
     });

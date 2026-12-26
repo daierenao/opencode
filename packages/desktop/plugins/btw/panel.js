@@ -179,6 +179,14 @@ const PROMPT_FOOTER = Object.freeze({
     align: "center",
     revealOnHover: true,
 });
+const PROMPT_FOOTER_MOBILE = Object.freeze({
+    key: "btw-question-footer",
+    w: "full",
+    h: 24,
+    mt: 8,
+    gap: 8,
+    align: "center",
+});
 const PROMPT_META = Object.freeze({ key: "btw-question-meta", minW: 0, shrink: true, align: "center" });
 const ANSWER = Object.freeze({ key: "btw-answer", w: "full", mt: 24, hoverGroup: true });
 const ANSWER_COPY = Object.freeze({ ml: -2 });
@@ -190,6 +198,13 @@ const ANSWER_FOOTER = Object.freeze({
     align: "center",
     revealOnHover: true,
 });
+const ANSWER_FOOTER_MOBILE = Object.freeze({
+    key: "btw-answer-footer",
+    h: 24,
+    mt: 8,
+    gap: 4,
+    align: "center",
+});
 const PANEL = Object.freeze({ key: "session-btw-panel", w: "full", h: "full", fill: "bg-base" });
 const SCROLL = Object.freeze({
     key: "btw-scroll",
@@ -200,6 +215,75 @@ const SCROLL = Object.freeze({
     align: "center",
 });
 const CONTENT = Object.freeze({ key: "btw-content", w: "full", maxW: SESSION_W, px: 24, pt: 24, pb: 32 });
+const CONTENT_MOBILE = Object.freeze({ key: "btw-content", w: "full", maxW: SESSION_W, px: 16, pt: 16, pb: 24 });
+const MOBILE_BAR = Object.freeze({
+    key: "btw-mobile-bar",
+    w: "full",
+    h: 44,
+    minH: 44,
+    px: 12,
+    gap: 8,
+    align: "center",
+});
+const MOBILE_TABS = Object.freeze({
+    key: "btw-mobile-tabs",
+    grow: 1,
+    minW: 0,
+    h: "full",
+    gap: 6,
+    align: "center",
+    scrollX: true,
+    dragAxis: "x",
+});
+const MOBILE_TAB_ACTIVE = Object.freeze({
+    role: "tab",
+    h: 32,
+    px: 10,
+    gap: 6,
+    align: "center",
+    radius: 6,
+    fill: "surface-2",
+    selected: true,
+});
+const MOBILE_TAB_INACTIVE = Object.freeze({
+    role: "tab",
+    h: 32,
+    px: 10,
+    gap: 6,
+    align: "center",
+    radius: 6,
+    hover: "surface-hover",
+    press: "surface-press",
+    hoverTransition: "instant",
+});
+const MOBILE_TAB_TEXT_ACTIVE = Object.freeze({
+    size: 13,
+    weight: "medium",
+    lineHeight: 18,
+    maxW: 200,
+    color: "text-chrome",
+    truncate: true,
+});
+const MOBILE_TAB_TEXT_INACTIVE = Object.freeze({
+    size: 13,
+    weight: "regular",
+    lineHeight: 18,
+    maxW: 200,
+    color: "text-muted",
+    truncate: true,
+});
+const MOBILE_CLOSE = Object.freeze({
+    role: "button",
+    w: 32,
+    h: 32,
+    center: true,
+    radius: 6,
+    hover: "surface-hover",
+    press: "surface-press",
+    hoverTransition: "instant",
+});
+const MOBILE_CLOSE_ICON = Object.freeze({ size: 14, color: "icon-weak" });
+const HAIRLINE = Object.freeze({ w: "full", h: 1, fill: "border-base" });
 const WORKING = Object.freeze({ key: "btw-working", role: "status", h: 36, pt: 12, align: "center" });
 const WORKING_TEXT = Object.freeze({ size: 13, weight: "medium", lineHeight: 16 });
 
@@ -209,7 +293,7 @@ function meta(words, truncate) {
 
 // The question (`user-message`): its bubble at the end, and under it, while hovered, its agent,
 // model and time with Copy message.
-function prompt(env, view, id, info, agent, model, stamp) {
+function prompt(env, view, id, info, agent, model, stamp, mobile) {
     const I18n = env.I18n;
     const marks = env.copied[id];
     const copied = marks != null && marks.question === info.question;
@@ -240,7 +324,7 @@ function prompt(env, view, id, info, agent, model, stamp) {
                 ui.col(BUBBLE, [ui.text(question, QUESTION)]),
             ]),
         ]),
-        ui.row(PROMPT_FOOTER, [
+        ui.row(mobile ? PROMPT_FOOTER_MOBILE : PROMPT_FOOTER, [
             ui.spacer(),
             ui.row(PROMPT_META, line),
             copyButton(
@@ -256,9 +340,9 @@ function prompt(env, view, id, info, agent, model, stamp) {
     ]);
 }
 
-// The answer (`text-part`): Markdown at 14, and under it, while hovered, Copy answer with its
-// agent, model and duration.
-function answered(env, view, id, answer, agent, model, duration) {
+// The answer (`text-part`): Markdown at 14, and under it, while hovered (or always in narrow
+// layouts where hover is absent), Copy answer with its agent, model and duration.
+function answered(env, view, id, answer, agent, model, duration, mobile) {
     const I18n = env.I18n;
     const marks = env.copied[id];
     const copied = marks != null && marks.answer === answer;
@@ -297,7 +381,7 @@ function answered(env, view, id, answer, agent, model, duration) {
     }
     return ui.col(ANSWER, [
         ui.markdown({ source: answer, lineHeight: 25.2, w: "full" }),
-        ui.row(ANSWER_FOOTER, footer),
+        ui.row(mobile ? ANSWER_FOOTER_MOBILE : ANSWER_FOOTER, footer),
     ]);
 }
 
@@ -334,23 +418,21 @@ function failed(env, view, session, id, failure) {
     ]);
 }
 
-panel.render = function (env, view, props) {
-    const id = props.instance ?? "";
-    const session = env.owner(props.sessionId, id);
+function renderBody(env, view, session, id, mobile) {
     const [phase, info] = machine.view(env.state, env.saved(session), session, id);
     const body = [];
     if (info && phase.kind !== "missing") {
         const agent = capitalize(info.agent);
         const model = modelLabel(env, info.model);
         const stamp = info.created != null ? env.I18n.Date(info.created, "time") : "";
-        const look = `${env.Theme.Current().id}:${env.Theme.IsDark()}:${env.I18n.Locale().id}`;
+        const look = `${env.Theme.Current().id}:${env.Theme.IsDark()}:${env.I18n.Locale().id}:${mobile ? "m" : "s"}`;
         const marks = env.copied[id];
         // The question and the answer are each built again only when what they show changes:
         // copying one keeps the other.
         const asked = marks != null && marks.question === info.question;
         body.push(
             view.Memo(`btw-prompt-${id}`, `${info.question}:${agent}:${model}:${stamp}:${asked}:${look}`, () => {
-                return prompt(env, view, id, info, agent, model, stamp);
+                return prompt(env, view, id, info, agent, model, stamp, mobile);
             })
         );
         if (phase.kind === "running") {
@@ -363,14 +445,99 @@ panel.render = function (env, view, props) {
             const took = marks != null && marks.answer === answer;
             body.push(
                 view.Memo(`btw-answer-${id}`, `${answer}:${agent}:${model}:${duration}:${took}:${look}`, () => {
-                    return answered(env, view, id, answer, agent, model, duration);
+                    return answered(env, view, id, answer, agent, model, duration, mobile);
                 })
             );
         }
     }
+    return body;
+}
+
+panel.render = function (env, view, props) {
+    const id = props.instance ?? "";
+    const session = env.owner(props.sessionId, id);
     return ui.col(PANEL, [
         ui.col(SCROLL, [
-            ui.col(CONTENT, body),
+            ui.col(CONTENT, renderBody(env, view, session, id, false)),
+        ]),
+    ]);
+};
+
+panel.renderMobile = function (env, view, props, tabs, current) {
+    const I18n = env.I18n;
+    if (!current || tabs.length === 0) {
+        return ui.col(PANEL, [
+            ui.col({ key: "btw-mobile-empty", w: "full", grow: 1, center: true, pad: 24 }, [
+                ui.icon("comment", { size: 20, color: "text-weak" }),
+                ui.col({ h: 16 }, []),
+                ui.text(I18n.T("tab.title"), {
+                    size: 13,
+                    weight: "medium",
+                    lineHeight: 18,
+                    color: "text-strong",
+                    wrap: true,
+                    textAlign: "center",
+                }),
+                ui.col({ h: 8 }, []),
+                ui.text(I18n.T("question.required"), {
+                    size: 13,
+                    lineHeight: 20,
+                    tracking: -0.04,
+                    color: "text-weak",
+                    wrap: true,
+                    textAlign: "center",
+                }),
+            ]),
+        ]);
+    }
+    const chips = [];
+    for (const tab of tabs) {
+        const active = tab.id === current.id;
+        const unread = env.unread(tab.sid, tab.id);
+        const children = [
+            ui.text(tab.title, active ? MOBILE_TAB_TEXT_ACTIVE : MOBILE_TAB_TEXT_INACTIVE),
+        ];
+        if (unread) {
+            children.push(
+                ui.box({
+                    role: "img",
+                    label: I18n.T("tab.unread"),
+                    w: 6,
+                    h: 6,
+                    radius: 3,
+                    fill: "status-info",
+                })
+            );
+        }
+        chips.push(
+            ui.row(
+                active ? MOBILE_TAB_ACTIVE : MOBILE_TAB_INACTIVE,
+                {
+                    key: `btw-mobile-tab-${tab.id}`,
+                    label: tab.title,
+                    onPress: () => env.selectMobile(props.sessionId, tab.id),
+                },
+                children
+            )
+        );
+    }
+    return ui.col(PANEL, [
+        ui.row(MOBILE_BAR, [
+            ui.row(MOBILE_TABS, chips),
+            ui.row(
+                MOBILE_CLOSE,
+                {
+                    key: `btw-mobile-close-${current.id}`,
+                    label: I18n.T("common.close"),
+                    help: I18n.T("common.close"),
+                    onPress: () => env.closeMobile(props.sessionId, current.id),
+                },
+                [ui.icon("close", MOBILE_CLOSE_ICON)]
+            ),
+        ]),
+        ui.box(HAIRLINE, []),
+        ui.col(SCROLL, [
+            ui.col(CONTENT_MOBILE, renderBody(env, view, current.sid, current.id, true)),
         ]),
     ]);
 };

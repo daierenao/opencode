@@ -19,9 +19,9 @@ use super::page_later;
 /// Built-in plugins declaring a top-bar (`kind: "tab"`) mobile view.
 const MOBILE_TAB_BUILTINS: &[&str] = &["review"];
 /// Built-in plugins declaring a More-drawer (`kind: "menu" | "drawer"`) mobile view.
-const MOBILE_MORE_BUILTINS: &[&str] = &["file", "terminal", "media", "context", "details"];
+const MOBILE_MORE_BUILTINS: &[&str] = &["file", "terminal", "media", "context", "btw", "sources", "details"];
 /// All built-in plugins declaring any `PanelSpec.mobile` view (`tab`, `menu`, or `drawer`).
-const MOBILE_PANEL_BUILTINS: &[&str] = &["review", "file", "terminal", "media", "context", "details"];
+const MOBILE_PANEL_BUILTINS: &[&str] = &["review", "file", "terminal", "media", "context", "btw", "sources", "details"];
 
 fn is_deferred_untracked(host: &dyn PluginBootHost, id: &str) -> bool {
     host.boot(ReadMode::Untracked).later().iter().any(|f| f.manifest.id == id)
@@ -140,8 +140,7 @@ pub fn adopt_later_id(host: &mut dyn PluginBootHost, id: &str) -> bool {
 }
 
 /// Adopts only queued plugins declaring a mobile (`PanelSpec.mobile`) view (or non-bundled
-/// plugins) when the user explicitly opens the More drawer, skipping non-mobile panels (`btw`,
-/// `debug`, `sources`).
+/// plugins) when the user explicitly opens the More drawer, skipping non-mobile panels (`debug`).
 pub fn adopt_later_mobile_panels(host: &mut dyn PluginBootHost) -> bool {
     adopt_later_where(host, |_, f| {
         f.tier != Tier::Bundled || MOBILE_PANEL_BUILTINS.contains(&f.manifest.id.as_str())

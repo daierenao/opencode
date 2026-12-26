@@ -24,11 +24,40 @@ module.exports = plugin.defineWindow((ctx) => {
         Sessions: ctx.GetService("Sessions"),
         Server: ctx.GetService("Server"),
         Links: ctx.GetService("Links"),
+        Layout,
         I18n,
         Theme: ctx.GetService("Theme"),
         Images: ctx.GetService("Images"),
         Diagnostics,
-        state: { expand: {}, expandOrder: [], parsed: {}, parsedOrder: [], sessionOrder: [] },
+        state: {
+            expand: {},
+            expandOrder: [],
+            parsed: {},
+            parsedOrder: [],
+            turns: {},
+            turnsOrder: [],
+            active: {},
+            activeOrder: [],
+            sessionOrder: [],
+        },
+        setActive(sessionId, id) {
+            if (!sessionId || !id) {
+                return;
+            }
+            const order = env.state.activeOrder;
+            const idx = order.indexOf(sessionId);
+            if (idx !== -1) {
+                order.splice(idx, 1);
+            }
+            order.push(sessionId);
+            while (order.length > 32) {
+                const oldest = order.shift();
+                if (oldest !== sessionId) {
+                    delete env.state.active[oldest];
+                }
+            }
+            env.state.active[sessionId] = id;
+        },
         refresh() {
             changed.Fire();
         },
@@ -44,7 +73,13 @@ module.exports = plugin.defineWindow((ctx) => {
             return enabled() && link.href.startsWith(LINK);
         },
         open(link) {
-            Layout.OpenPanel("turn", { instance: link.href.slice(LINK.length) });
+            const id = link.href.slice(LINK.length);
+            const session = env.Sessions.Routed();
+            if (session && id) {
+                env.setActive(session.id, id);
+                env.refresh();
+            }
+            Layout.OpenPanel("turn", { instance: id });
         },
     });
 
@@ -54,6 +89,8 @@ module.exports = plugin.defineWindow((ctx) => {
         title: I18n.T("title"),
         icon: "globe",
         transient: true,
+        enabled,
+        mobile: { title: I18n.T("title"), order: 45, kind: "menu", icon: "globe" },
         list(_session, open) {
             if (!enabled()) {
                 return [];
