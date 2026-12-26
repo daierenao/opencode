@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect } from "bun:test"
 import { createECDH, createDecipheriv, hkdfSync } from "node:crypto"
-import { Context, DateTime, Deferred, Duration, Effect, Layer } from "effect"
+import { Clock, Context, DateTime, Deferred, Duration, Effect, Layer } from "effect"
+import { TestClock } from "effect/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import type { Instance } from "@opencode/core/instance"
@@ -28,6 +29,7 @@ import { SessionEvent } from "@opencode/schema/session-event"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeLocationServiceMap } from "./fixture/location-service-map"
+import { trackSleeps } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 import { waitUntil } from "./lib/eventually"
 
@@ -82,58 +84,58 @@ const nodes = LayerNode.group([
   Bus.node,
   LocationServiceMap.node,
 ])
-const it = testEffect(
-  LayerNode.compile(nodes, {
-    replacements: [
-      LayerNodePlatform.httpFetch.replace(LayerNodePlatform.fetchLayer(relay)),
-      Session.node.replace(
-        Layer.mock(Session.Service, {
-          get: (id) => Effect.succeed(sessions.get(id)!),
-          active: Effect.sync(() => active),
-          messages: () =>
-            Effect.succeed([
-              SessionMessage.Assistant.make({
-                id: messageID,
-                type: "assistant",
-                agent: Agent.ID.make("build"),
-                model: Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }),
-                content: [
-                  { type: "reasoning", text: "Check the session code", time: { created: DateTime.makeUnsafe(0) } },
-                  { type: "text", text: "Fixed the login bug." },
-                ],
-                time: { created: DateTime.makeUnsafe(0) },
-              }),
-            ]),
-          revert: {
-            stage: () => Effect.die(new Error("unused")),
-            clear: () => Effect.die(new Error("unused")),
-            commit: () => Effect.die(new Error("unused")),
-          },
-        }),
-      ),
-      // Each Location has only its plugin hooks, kept until invalidated like in production.
-      LocationServiceMap.node.replace(
-        Layer.effect(
-          LocationServiceMap.Service,
-          makeLocationServiceMap(
-            (ref) =>
-              Layer.merge(
-                LayerNode.compile(PluginHooks.node),
-                Layer.effectDiscard(Effect.addFinalizer(() => Effect.sync(() => closed.push(ref.directory)))),
-              ) as unknown as Layer.Layer<Instance.Services, Instance.Error>,
-            { idleTimeToLive: Duration.infinity },
-          ),
+const baseLayer = LayerNode.compile(nodes, {
+  replacements: [
+    LayerNodePlatform.httpFetch.replace(LayerNodePlatform.fetchLayer(relay)),
+    Session.node.replace(
+      Layer.mock(Session.Service, {
+        get: (id) => Effect.succeed(sessions.get(id)!),
+        active: Effect.sync(() => active),
+        messages: () =>
+          Effect.succeed([
+            SessionMessage.Assistant.make({
+              id: messageID,
+              type: "assistant",
+              agent: Agent.ID.make("build"),
+              model: Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }),
+              content: [
+                { type: "reasoning", text: "Check the session code", time: { created: DateTime.makeUnsafe(0) } },
+                { type: "text", text: "Fixed the login bug." },
+              ],
+              time: { created: DateTime.makeUnsafe(0) },
+            }),
+          ]),
+        revert: {
+          stage: () => Effect.die(new Error("unused")),
+          clear: () => Effect.die(new Error("unused")),
+          commit: () => Effect.die(new Error("unused")),
+        },
+      }),
+    ),
+    // Each Location has only its plugin hooks, kept until invalidated like in production.
+    LocationServiceMap.node.replace(
+      Layer.effect(
+        LocationServiceMap.Service,
+        makeLocationServiceMap(
+          (ref) =>
+            Layer.merge(
+              LayerNode.compile(PluginHooks.node),
+              Layer.effectDiscard(Effect.addFinalizer(() => Effect.sync(() => closed.push(ref.directory)))),
+            ) as unknown as Layer.Layer<Instance.Services, Instance.Error>,
+          { idleTimeToLive: Duration.infinity },
         ),
       ),
-      Job.node.replace(
-        Layer.mock(Job.Service, {
-          get: () => Effect.succeed(undefined),
-          runningBackground: Effect.sync(() => background),
-        }),
-      ),
-    ],
-  }),
-)
+    ),
+    Job.node.replace(
+      Layer.mock(Job.Service, {
+        get: () => Effect.succeed(undefined),
+        runningBackground: Effect.sync(() => background),
+      }),
+    ),
+  ],
+})
+const it = testEffect(baseLayer.pipe(Layer.provide(Layer.succeed(PushWatcher.PermissionDelay, Duration.zero))))
+const delayed = testEffect(Layer.empty)
 
 const id = "00000000-0000-4000-8000-000000000001"
 
@@ -676,6 +678,146 @@ describe("PushWatcher", () => {
 
       expect(open(key, boxes[0]!)).toMatchObject({ title: "Tidy the docs", body: "Needs permission: bash" })
       expect(yield* locations.has(idle)).toBe(false)
+    }),
+  )
+
+  delayed.effect("waits out the grace window before sending a permission push, without delaying forms", () =>
+    Effect.gen(function* () {
+      const sleeps = yield* trackSleeps
+      yield* Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        const key = yield* phone()
+
+        yield* bus.publish(Permission.Event.Asked, {
+          id: Permission.ID.make("per_wait"),
+          sessionID: childID,
+          action: "shell",
+          resources: ["echo test"],
+        })
+        yield* waitUntil(Effect.sync(() => sleeps.pending() === 1))
+
+        yield* TestClock.adjust("499 millis")
+        expect(boxes).toEqual([])
+        expect(sleeps.pending()).toBe(1)
+
+        // Forms are not subject to the permission grace window.
+        yield* bus.publish(Form.Event.Created, {
+          form: {
+            id: Form.ID.make("frm_now"),
+            sessionID: childID,
+            title: "Questions",
+            metadata: { kind: "question" },
+            fields: [{ key: "q0", title: "Database", type: "string" }],
+          },
+        })
+        yield* waitUntil(Effect.sync(() => boxes.length === 1))
+        expect(open(key, boxes[0]!)).toMatchObject({ type: "form", id: "frm_now" })
+
+        yield* TestClock.adjust("1 millis")
+        yield* waitUntil(Effect.sync(() => boxes.length === 2))
+        expect(open(key, boxes[1]!)).toMatchObject({
+          type: "permission",
+          id: "per_wait",
+          body: "Needs permission: shell",
+        })
+
+        // Answering after the grace window clears the delivered notification normally.
+        yield* bus.publish(Permission.Event.Replied, {
+          sessionID: childID,
+          requestID: Permission.ID.make("per_wait"),
+          reply: "once",
+        })
+        yield* waitUntil(Effect.sync(() => boxes.length === 3))
+        expect(open(key, boxes[2]!)).toMatchObject({ type: "clear", ids: ["per_wait"] })
+      }).pipe(Effect.provide(baseLayer), Effect.provideService(Clock.Clock, sleeps.clock))
+    }),
+  )
+
+  delayed.effect("skips permission pushes, clears, and hooks when answered during the grace window", () =>
+    Effect.gen(function* () {
+      const sleeps = yield* trackSleeps
+      yield* Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        const locations = yield* LocationServiceMap.Service
+        const key = yield* phone()
+        const hooks = Context.get(yield* Effect.scoped(locations.contextEffect(running)), PluginHooks.Service)
+        const seen: string[] = []
+        yield* hooks.register("push", "send", (event) => Effect.sync(() => void seen.push(event.id)))
+
+        const ask = (id: string) =>
+          bus.publish(Permission.Event.Asked, {
+            id: Permission.ID.make(id),
+            sessionID: childID,
+            action: "shell",
+            resources: ["echo test"],
+          })
+        const reply = (id: string) =>
+          bus.publish(Permission.Event.Replied, {
+            sessionID: childID,
+            requestID: Permission.ID.make(id),
+            reply: "once",
+          })
+
+        // Answered immediately in the next event (0ms gap).
+        yield* ask("per_instant")
+        yield* reply("per_instant")
+
+        // Answered partway through the grace window (simulating desktop auto-accept).
+        yield* ask("per_fast")
+        yield* ask("per_keep")
+        yield* waitUntil(Effect.sync(() => sleeps.pending() === 2))
+        yield* TestClock.adjust("10 millis")
+        yield* reply("per_fast")
+        yield* waitUntil(Effect.sync(() => sleeps.pending() === 1))
+
+        yield* TestClock.adjust("500 millis")
+        yield* waitUntil(Effect.sync(() => boxes.length === 1))
+
+        expect(seen).toEqual(["per_keep"])
+        expect(boxes.map((box) => open(key, box))).toMatchObject([{ type: "permission", id: "per_keep" }])
+        expect(silent).toEqual([undefined])
+        expect(sleeps.pending()).toBe(0)
+      }).pipe(Effect.provide(baseLayer), Effect.provideService(Clock.Clock, sleeps.clock))
+    }),
+  )
+
+  delayed.effect("cancels waiting permission pushes when execution ends or the session is archived or deleted", () =>
+    Effect.gen(function* () {
+      const sleeps = yield* trackSleeps
+      yield* Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        const key = yield* phone()
+        const ask = (id: string) =>
+          bus.publish(Permission.Event.Asked, {
+            id: Permission.ID.make(id),
+            sessionID: childID,
+            action: "shell",
+            resources: ["echo test"],
+          })
+
+        yield* ask("per_interrupted")
+        yield* waitUntil(Effect.sync(() => sleeps.pending() === 1))
+        yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID: childID, reason: "user" })
+        yield* waitUntil(Effect.sync(() => sleeps.pending() === 0))
+
+        yield* ask("per_archived")
+        yield* waitUntil(Effect.sync(() => sleeps.pending() === 1))
+        yield* bus.publish(SessionEvent.Archived, { sessionID: parentID })
+        yield* waitUntil(Effect.sync(() => sleeps.pending() === 0))
+
+        yield* ask("per_deleted")
+        yield* waitUntil(Effect.sync(() => sleeps.pending() === 1))
+        yield* bus.publish(SessionEvent.Deleted, { sessionID: parentID })
+        yield* waitUntil(Effect.sync(() => sleeps.pending() === 0))
+
+        yield* ask("per_after")
+        yield* waitUntil(Effect.sync(() => sleeps.pending() === 1))
+        yield* TestClock.adjust("500 millis")
+        yield* waitUntil(Effect.sync(() => boxes.length === 1))
+
+        expect(boxes.map((box) => open(key, box))).toMatchObject([{ type: "permission", id: "per_after" }])
+        expect(silent).toEqual([undefined])
+      }).pipe(Effect.provide(baseLayer), Effect.provideService(Clock.Clock, sleeps.clock))
     }),
   )
 })

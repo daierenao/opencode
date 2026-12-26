@@ -1,6 +1,6 @@
 export * as PushWatcher from "./watcher.js"
 
-import { Context, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
+import { Context, Deferred, Duration, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Form } from "@opencode/schema/form"
 import { Permission } from "@opencode/schema/permission"
 import { SessionError } from "@opencode/schema/session-error"
@@ -20,6 +20,14 @@ import { PushSender } from "./sender.js"
 // looking. Only a later view counts as the user having seen it.
 const viewedAfter = 5_000
 
+// Wait briefly before pushing a permission request so a client with auto-accept can answer without waking or
+// ducking audio on paired phones.
+const PERMISSION_DELAY = Duration.millis(500)
+
+export const PermissionDelay = Context.Reference<Duration.Input>("@opencode/PushWatcher/PermissionDelay", {
+  defaultValue: () => PERMISSION_DELAY,
+})
+
 const bodies = {
   succeeded: "Finished",
   failed: "Failed",
@@ -37,23 +45,46 @@ const layer = Layer.effectDiscard(
     const sender = yield* PushSender.Service
     const locations = yield* LocationServiceMap.Service
     const scope = yield* Scope.Scope
+    const permissionDelay = Duration.fromInputUnsafe(yield* PermissionDelay)
     const stepped = new Set<Session.ID>()
     // Permission requests each session is waiting on. An interrupted request gets no reply, so the end of the
     // session's execution clears its notification instead.
     const asking = new Map<Session.ID, Set<string>>()
+    // Permission notifications waiting out their grace window before running hooks or sending.
+    const waiting = new Map<
+      string,
+      { readonly sessionID: string; cleared: boolean; readonly cancel: Deferred.Deferred<void> }
+    >()
     // Notifications whose push hooks are still running. Nothing has been sent for them yet, so the sender can't clear
     // them; a clear marks them instead, and a marked one isn't sent when its hook returns.
     const hooking = new Set<{ readonly notification: PushSender.Notification; cleared: boolean }>()
 
     const clear = Effect.fnUntraced(function* (ids: ReadonlyArray<string>, time: number) {
       if (ids.length === 0) return
+      const remaining: string[] = []
+      for (const id of ids) {
+        const pending = waiting.get(id)
+        if (pending) {
+          pending.cleared = true
+          waiting.delete(id)
+          yield* Deferred.succeed(pending.cancel, undefined)
+          continue
+        }
+        remaining.push(id)
+      }
       for (const entry of hooking) {
         if (ids.includes(entry.notification.id)) entry.cleared = true
       }
-      yield* sender.clear(ids, time)
+      if (remaining.length > 0) yield* sender.clear(remaining, time)
     })
 
     const clearSession = Effect.fnUntraced(function* (sessionID: string, time: number) {
+      for (const [id, pending] of waiting) {
+        if (pending.sessionID !== sessionID) continue
+        pending.cleared = true
+        waiting.delete(id)
+        yield* Deferred.succeed(pending.cancel, undefined)
+      }
       for (const entry of hooking) {
         if (entry.notification.sessionID === sessionID) entry.cleared = true
       }
@@ -67,6 +98,7 @@ const layer = Layer.effectDiscard(
     const sendThroughHooks = Effect.fnUntraced(function* (
       session: Pick<Session.Info, "id" | "location" | "title">,
       fields: Omit<PushSender.Notification, "sessionID" | "directory" | "title">,
+      pending?: { readonly cleared: boolean },
     ) {
       const notification: PushSender.Notification = {
         ...fields,
@@ -83,10 +115,17 @@ const layer = Layer.effectDiscard(
       const hooks = Option.map(services, (services) => Context.get(services, PluginHooks.Service))
       if (Option.isNone(hooks) || !(yield* hooks.value.has("push", "send"))) {
         yield* Scope.close(borrow, Exit.void)
+        if (pending?.cleared) return
+        if (pending && waiting.get(notification.id) === pending) waiting.delete(notification.id)
         return yield* sender.send(notification)
+      }
+      if (pending?.cleared) {
+        yield* Scope.close(borrow, Exit.void)
+        return
       }
       const entry = { notification, cleared: false }
       hooking.add(entry)
+      if (pending && waiting.get(notification.id) === pending) waiting.delete(notification.id)
       yield* hooks.value.trigger("push", "send", { ...notification, skip: false }).pipe(
         Scope.use(borrow),
         // Only these fields are the hook's to change; whatever it writes to the others is ignored.
@@ -221,7 +260,7 @@ const layer = Layer.effectDiscard(
       if (!(yield* list.hasDevices())) return
       const session = yield* topLevel(request.sessionID)
       asking.set(request.sessionID, (asking.get(request.sessionID) ?? new Set()).add(request.id))
-      yield* sendThroughHooks(session, {
+      const fields: Omit<PushSender.Notification, "sessionID" | "directory" | "title"> = {
         id: request.id,
         type: "permission",
         time,
@@ -239,24 +278,31 @@ const layer = Layer.effectDiscard(
           ...(request.source && { source: { ...request.source } }),
         },
         attention: true,
-      })
+      }
+      if (Duration.toMillis(permissionDelay) <= 0) return yield* sendThroughHooks(session, fields)
+      const cancel = yield* Deferred.make<void>()
+      const entry = { sessionID: session.id, cleared: false, cancel }
+      waiting.set(request.id, entry)
+      yield* Effect.suspend(() =>
+        entry.cleared ? Effect.void : Effect.sleep(permissionDelay).pipe(Effect.raceFirst(Deferred.await(cancel))),
+      ).pipe(
+        Effect.andThen(Effect.suspend(() => (entry.cleared ? Effect.void : sendThroughHooks(session, fields, entry)))),
+        Effect.ignoreCause({ log: "Warn", message: "Failed to notify phones" }),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (waiting.get(request.id) === entry) waiting.delete(request.id)
+          }),
+        ),
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
     })
 
-    yield* bus.subscribe([Form.Event.Created, Permission.Event.Asked]).pipe(
-      Stream.runForEach((event) => {
-        const notify =
-          event.type === "form.created"
-            ? question(event.data.form, event.created)
-            : permission(event.data, event.created)
-        return notify.pipe(Effect.ignoreCause({ log: "Warn", message: "Failed to notify phones" }))
-      }),
-      Effect.forkScoped({ startImmediately: true }),
-    )
-
-    // An answer on any client makes the notification stale, and so does a new prompt or a view for a finished turn.
-    // A deleted session has nothing left to open, and an archived one has been dealt with.
+    // One subscription keeps publish order across asks, replies, execution ends, and clears, so an answer that
+    // arrives right after a permission ask always sees the pending grace window and cancels it.
     yield* bus
       .subscribe([
+        Form.Event.Created,
+        Permission.Event.Asked,
         Permission.Event.Replied,
         Form.Event.Replied,
         Form.Event.Cancelled,
@@ -264,9 +310,23 @@ const layer = Layer.effectDiscard(
         SessionEvent.Viewed,
         SessionEvent.Deleted,
         SessionEvent.Archived,
+        SessionEvent.Step.Started,
+        SessionEvent.Execution.Succeeded,
+        SessionEvent.Execution.Failed,
+        SessionEvent.Execution.Interrupted,
       ])
       .pipe(
         Stream.runForEach((event) => {
+          if (event.type === "form.created") {
+            return question(event.data.form, event.created).pipe(
+              Effect.ignoreCause({ log: "Warn", message: "Failed to notify phones" }),
+            )
+          }
+          if (event.type === "permission.asked") {
+            return permission(event.data, event.created).pipe(
+              Effect.ignoreCause({ log: "Warn", message: "Failed to notify phones" }),
+            )
+          }
           if (event.type === "session.archived") return clearSession(event.data.sessionID, event.created)
           if (event.type === "session.deleted") {
             stepped.delete(event.data.sessionID)
@@ -281,28 +341,19 @@ const layer = Layer.effectDiscard(
             if (event.created - event.data.idle < viewedAfter) return Effect.void
             return clear([event.data.sessionID], event.created)
           }
-          if (event.type !== "session.inbox.enqueued") return clear([event.data.id], event.created)
-          if (event.data.item.type !== "user") return Effect.void
-          return clear([event.data.sessionID], event.created)
-        }),
-        Effect.forkScoped({ startImmediately: true }),
-      )
-
-    // A busy period without a model step (a move, a revert, a manual compaction) is not a finished turn.
-    yield* bus
-      .subscribe([
-        SessionEvent.Step.Started,
-        SessionEvent.Execution.Succeeded,
-        SessionEvent.Execution.Failed,
-        SessionEvent.Execution.Interrupted,
-      ])
-      .pipe(
-        Stream.runForEach((event) => {
-          const sessionID = event.data.sessionID
+          if (event.type === "form.replied" || event.type === "form.cancelled") {
+            return clear([event.data.id], event.created)
+          }
+          if (event.type === "session.inbox.enqueued") {
+            if (event.data.item.type !== "user") return Effect.void
+            return clear([event.data.sessionID], event.created)
+          }
+          // A busy period without a model step (a move, a revert, a manual compaction) is not a finished turn.
           if (event.type === "session.step.started") {
-            stepped.add(sessionID)
+            stepped.add(event.data.sessionID)
             return Effect.void
           }
+          const sessionID = event.data.sessionID
           const ran = stepped.delete(sessionID)
           const unanswered = Array.from(asking.get(sessionID) ?? [])
           asking.delete(sessionID)
