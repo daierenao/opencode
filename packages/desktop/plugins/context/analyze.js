@@ -24,7 +24,6 @@ const IMG_PREFIX_RE = /^image\//;
 // Bounded caches: active + recent sessions stay warm for instant tab switches without unbounded growth.
 const MAX_CACHED_SESSIONS = 6;
 const MAX_KNOWN_SEQ = 32;
-const BUSY_THROTTLE_MS = 500;
 // 1-entry cache for `usage?includeText=true` keyed by `${sessionID}:${throughSeq}`.
 let usageTextCache = null;
 let activeSid = "";
@@ -66,16 +65,13 @@ function touchDbSession(dbStates, sid) {
         const old = dbOrder[i];
         const entry = dbStates[old];
         const ctrl = fetchCtrl[old];
-        if (old === sid || (entry && entry.kind === "loading") || (ctrl && ctrl.inFlight)) {
+        if (old === sid || (entry && entry.kind === "loading") || isFetchInFlight(ctrl)) {
             i += 1;
             continue;
         }
         dbOrder.splice(i, 1);
         delete dbStates[old];
-        if (ctrl) {
-            clearFetchTimer(ctrl);
-            delete fetchCtrl[old];
-        }
+        if (ctrl) delete fetchCtrl[old];
         if (usageTextCache && usageTextCache.key.startsWith(`${old}:`)) {
             usageTextCache = null;
         }
@@ -489,41 +485,72 @@ function usageSigOf(session) {
     return `${num(u.input, 0)}:${num(u.output, 0)}:${num(u.reasoning, 0)}:${num(u.cacheRead, 0)}:${num(u.cacheWrite, 0)}`;
 }
 
-function clearFetchTimer(ctrl) {
-    if (ctrl && ctrl.timer != null) {
-        clearTimeout(ctrl.timer);
-        ctrl.timer = null;
+// Explicit per-session `/context/usage` fetch state machine:
+//   { kind: "idle", lastUsageSig }
+//   { kind: "deferred", lastUsageSig, job }
+//   { kind: "fetching", lastUsageSig }
+//   { kind: "fetchingQueued", lastUsageSig, job }
+// Coalesces to at most 1 in-flight request per session. While `session.busy` holds and a
+// snapshot is already cached, new message versions with unchanged token totals stay deferred
+// until `session.usage` changes or `session.busy` clears.
+function isFetchInFlight(state) {
+    return !!state && (state.kind === "fetching" || state.kind === "fetchingQueued");
+}
+
+function shouldFetchNow(job, lastUsageSig, hasSnapshot) {
+    return !hasSnapshot || !job.busy || job.usageSig !== lastUsageSig;
+}
+
+function stepUsageFetch(cur, ev) {
+    const state = cur || { kind: "idle", lastUsageSig: null };
+    if (ev.type === "request") {
+        const job = ev.job;
+        if (state.kind === "fetching" || state.kind === "fetchingQueued") {
+            return { state: { kind: "fetchingQueued", lastUsageSig: state.lastUsageSig, job }, fetch: null };
+        }
+        if (shouldFetchNow(job, state.lastUsageSig, !!job.prev)) {
+            return { state: { kind: "fetching", lastUsageSig: job.usageSig }, fetch: job };
+        }
+        return { state: { kind: "deferred", lastUsageSig: state.lastUsageSig, job }, fetch: null };
     }
-}
-
-function getFetchCtrl(sid) {
-    let ctrl = fetchCtrl[sid];
-    if (!ctrl) {
-        ctrl = { inFlight: false, lastStartMs: 0, lastUsageSig: "", timer: null, pending: null };
-        fetchCtrl[sid] = ctrl;
+    if (ev.type === "finished") {
+        if (state.kind === "fetchingQueued") {
+            const job = state.job;
+            if (shouldFetchNow(job, state.lastUsageSig, ev.hasSnapshot)) {
+                return { state: { kind: "fetching", lastUsageSig: job.usageSig }, fetch: job };
+            }
+            return { state: { kind: "deferred", lastUsageSig: state.lastUsageSig, job }, fetch: null };
+        }
+        if (state.kind === "fetching") {
+            return { state: { kind: "idle", lastUsageSig: state.lastUsageSig }, fetch: null };
+        }
+        return { state, fetch: null };
     }
-    return ctrl;
+    if (ev.type === "cancelPending") {
+        if (state.kind === "deferred") {
+            return { state: { kind: "idle", lastUsageSig: state.lastUsageSig }, fetch: null };
+        }
+        if (state.kind === "fetchingQueued") {
+            return { state: { kind: "fetching", lastUsageSig: state.lastUsageSig }, fetch: null };
+        }
+        return { state, fetch: null };
+    }
+    if (ev.type === "retry") {
+        if (state.kind === "fetching" || state.kind === "fetchingQueued") {
+            return { state: { kind: "fetching", lastUsageSig: null }, fetch: null };
+        }
+        return { state: { kind: "idle", lastUsageSig: null }, fetch: null };
+    }
+    return { state, fetch: null };
 }
 
-function armTrailingFetch(sid, ctrl, delayMs) {
-    if (ctrl.timer != null) return;
-    ctrl.timer = setTimeout(() => {
-        const c = fetchCtrl[sid];
-        if (c) c.timer = null;
-        flushUsageFetch(sid);
-    }, Math.max(1, delayMs));
+function dispatchUsageFetch(sid, ev) {
+    const res = stepUsageFetch(fetchCtrl[sid], ev);
+    fetchCtrl[sid] = res.state;
+    if (res.fetch) runUsageFetch(sid, res.fetch);
 }
 
-function flushUsageFetch(sid) {
-    const ctrl = fetchCtrl[sid];
-    if (!ctrl || ctrl.inFlight || !ctrl.pending) return;
-    clearFetchTimer(ctrl);
-    const job = ctrl.pending;
-    ctrl.pending = null;
-    ctrl.inFlight = true;
-    ctrl.lastStartMs = Date.now();
-    ctrl.lastUsageSig = job.usageSig;
-
+function runUsageFetch(sid, job) {
     const { env, dbStates, key, fallbackLimit } = job;
     const existing = dbStates[sid];
     const hadError = !!(existing && existing.kind === "error");
@@ -564,38 +591,12 @@ function flushUsageFetch(sid) {
         } catch (e) {
             commit({ kind: "error", key, reason: String(e), prev }, false);
         } finally {
-            const c = fetchCtrl[sid];
-            if (c) {
-                c.inFlight = false;
-                if (c.pending) {
-                    const p = c.pending;
-                    const immediate = !p.busy || p.usageSig !== c.lastUsageSig;
-                    const elapsed = Date.now() - c.lastStartMs;
-                    if (immediate || elapsed >= BUSY_THROTTLE_MS) {
-                        flushUsageFetch(sid);
-                    } else {
-                        armTrailingFetch(sid, c, BUSY_THROTTLE_MS - elapsed);
-                    }
-                }
+            if (fetchCtrl[sid]) {
+                const cur = dbStates[sid];
+                dispatchUsageFetch(sid, { type: "finished", hasSnapshot: !!(cur && (cur.kind === "ready" || cur.prev)) });
             }
         }
     });
-}
-
-// Coalesce `/context/usage` to at most 1 in-flight request per session, throttling trailing
-// refreshes to 500 ms while `session.busy` holds and flushing immediately when `busy` clears
-// or `session.usage` token totals change.
-function startUsageFetch(env, dbStates, sid, key, prev, fallbackLimit, busy, usageSig) {
-    const ctrl = getFetchCtrl(sid);
-    ctrl.pending = { env, dbStates, key, prev, fallbackLimit, busy, usageSig };
-    if (ctrl.inFlight) return;
-    const immediate = !prev || !busy || usageSig !== ctrl.lastUsageSig;
-    const elapsed = Date.now() - ctrl.lastStartMs;
-    if (immediate || elapsed >= BUSY_THROTTLE_MS) {
-        flushUsageFetch(sid);
-    } else {
-        armTrailingFetch(sid, ctrl, BUSY_THROTTLE_MS - elapsed);
-    }
 }
 
 let lastEmptyKey = "";
@@ -620,19 +621,19 @@ function load(env, dbStates, sid, session) {
     const busy = !!(session && session.busy);
     const usageSig = usageSigOf(session);
     const cur = dbStates[sid];
-    if (sid && (!cur || cur.key !== key)) {
+    const ctrl = sid ? fetchCtrl[sid] : null;
+    const usageChanged = !!(ctrl && ctrl.lastUsageSig !== null && usageSig !== ctrl.lastUsageSig);
+    if (sid && (!cur || cur.key !== key || usageChanged)) {
         const prev = cur
             ? (cur.kind === "ready" ? { srv: cur.srv, _snap: cur._snap, _snapKey: cur._snapKey } : cur.prev)
             : null;
         const fallbackLimit = prev && prev._snap && prev._snap.limit ? prev._snap.limit : resolveLimit(null, session, env.Models);
-        startUsageFetch(env, dbStates, sid, key, prev, fallbackLimit, busy, usageSig);
-    } else if (sid) {
-        const ctrl = fetchCtrl[sid];
-        if (ctrl && ctrl.pending && !ctrl.inFlight && (!busy || usageSig !== ctrl.lastUsageSig)) {
-            ctrl.pending.busy = busy;
-            ctrl.pending.usageSig = usageSig;
-            flushUsageFetch(sid);
-        }
+        dispatchUsageFetch(sid, {
+            type: "request",
+            job: { env, dbStates, key, prev, fallbackLimit, busy, usageSig },
+        });
+    } else if (sid && ctrl && (ctrl.kind === "deferred" || ctrl.kind === "fetchingQueued")) {
+        dispatchUsageFetch(sid, { type: "cancelPending" });
     }
     const st = dbStates[sid];
     const entry = st && st.kind === "ready" ? st : st && st.prev;
@@ -663,12 +664,7 @@ function retry(dbStates, sid) {
     } else {
         delete dbStates[sid];
     }
-    const ctrl = fetchCtrl[sid];
-    if (ctrl) {
-        clearFetchTimer(ctrl);
-        ctrl.pending = null;
-        ctrl.lastStartMs = 0;
-    }
+    if (fetchCtrl[sid]) dispatchUsageFetch(sid, { type: "retry" });
 }
 
 async function fetchRawIndex(env, sid) {
