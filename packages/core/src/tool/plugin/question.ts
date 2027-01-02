@@ -19,7 +19,9 @@ export const description = `Use this tool when you need to ask the user question
 Usage notes:
 - A "Type your own answer" option is added automatically; don't include a separate option for free form answers
 - Set \`multiple: true\` to allow selecting more than one option
-- If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label`
+- If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label
+- To ask conditional follow-up questions in a single call, give earlier questions a unique \`key\` and add \`when\` conditions (\`[{ key, op: "eq" | "neq", value }]\`) on later questions
+- Every condition in \`when\` must hold (AND) for a question to be shown; \`key\` must reference an earlier question, \`value\` matches the option's \`label\` (or inclusion when \`multiple: true\`), and an unanswered or skipped referenced question makes the condition false`
 
 export const Input = Schema.Struct({
   questions: Schema.Array(Question.Prompt).check(Schema.isNonEmpty()).annotate({ description: "Questions to ask" }),
@@ -27,6 +29,7 @@ export const Input = Schema.Struct({
 
 export const Output = Schema.Struct({
   answers: Schema.Array(Question.Answer),
+  skipped: Schema.optionalKey(Schema.Array(Schema.Boolean)),
 })
 export type Output = typeof Output.Type
 
@@ -36,12 +39,16 @@ export class CancelledError extends Schema.TaggedError<CancelledError>()("Questi
   }
 }
 
-export const toModelContent = (questions: ReadonlyArray<Question.Prompt>, answers: ReadonlyArray<Question.Answer>) => {
+export const toModelContent = (
+  questions: ReadonlyArray<Question.Prompt>,
+  answers: ReadonlyArray<Question.Answer>,
+  skipped?: ReadonlyArray<boolean>,
+) => {
   const formatted = questions
-    .map(
-      (question, index) =>
-        `"${question.question}"="${answers[index]?.length ? answers[index].join(", ") : "Unanswered"}"`,
-    )
+    .map((question, index) => {
+      if (skipped?.[index]) return `"${question.question}"="Skipped"`
+      return `"${question.question}"="${answers[index]?.length ? answers[index].join(", ") : "Unanswered"}"`
+    })
     .join(", ")
   return `User has answered your questions: ${formatted}. You can now continue with the user's answers in mind.`
 }
@@ -60,8 +67,12 @@ export const Plugin = {
           description,
           input: Input,
           output: Output,
-          execute: (input, context) =>
-            permission
+          execute: (input, context) => {
+            const fields: [Form.Field, ...Form.Field[]] = [
+              toField(input.questions[0], 0),
+              ...input.questions.slice(1).map((question, index) => toField(question, index + 1)),
+            ]
+            return permission
               .assert({
                 action: "question",
                 resources: ["*"],
@@ -79,12 +90,14 @@ export const Plugin = {
                         kind: "question",
                         tool: { messageID: context.messageID, id: parent ?? context.id },
                       },
-                      fields: [
-                        toField(input.questions[0], 0),
-                        ...input.questions.slice(1).map((question, index) => toField(question, index + 1)),
-                      ],
+                      fields,
                     })
-                    .pipe(Effect.orDie),
+                    .pipe(
+                      Effect.catchTag("Form.InvalidFormError", (error) =>
+                        Effect.fail(new ToolFailure({ message: error.message })),
+                      ),
+                      Effect.catchTag("Form.AlreadyExistsError", (error) => Effect.die(error)),
+                    ),
                 ),
                 Effect.flatMap((state) => {
                   // Deliberate defect tunnel (see Permission.assert): a dismissal must dodge
@@ -95,21 +108,25 @@ export const Plugin = {
                   if (state.status === "cancelled" && state.message !== undefined)
                     return Effect.fail(new ToolFailure({ message: state.message }))
                   if (state.status === "cancelled") return Effect.die(new CancelledError())
-                  const output = {
-                    answers: input.questions.map((_, index): Question.Answer => {
-                      const value = state.answer[`q${index}`]
-                      if (value === undefined) return []
-                      if (Array.isArray(value)) return Array.from(value)
-                      return [String(value)]
-                    }),
-                  }
+                  const active = new Set(Form.activeFields(fields, state.answer).map((field) => field.key))
+                  const skipped = fields.map((field) => !active.has(field.key))
+                  const answers = fields.map((field): Question.Answer => {
+                    if (!active.has(field.key)) return []
+                    const value = state.answer[field.key]
+                    if (value === undefined) return []
+                    if (Array.isArray(value)) return Array.from(value)
+                    return [String(value)]
+                  })
+                  const hasSkipped = skipped.some(Boolean)
+                  const output: Output = hasSkipped ? { answers, skipped } : { answers }
                   return Effect.succeed({
                     output,
-                    content: toModelContent(input.questions, output.answers),
-                    metadata: { answers: output.answers },
+                    content: toModelContent(input.questions, output.answers, output.skipped),
+                    metadata: hasSkipped ? { answers: output.answers, skipped } : { answers: output.answers },
                   })
                 }),
-              ),
+              )
+          },
         }),
       )
       .pipe(Effect.orDie)
@@ -118,7 +135,7 @@ export const Plugin = {
 
 function toField(question: Question.Prompt, index: number): Form.Field {
   return {
-    key: `q${index}`,
+    key: question.key ?? `q${index}`,
     title: question.header,
     description: question.question,
     type: question.multiple === true ? "multiselect" : "string",
@@ -128,5 +145,6 @@ function toField(question: Question.Prompt, index: number): Form.Field {
       description: option.description,
     })),
     custom: true,
+    ...(question.when !== undefined ? { when: question.when } : {}),
   }
 }

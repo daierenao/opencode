@@ -18,6 +18,7 @@ pub(super) mod confirm;
 mod shared;
 mod composer;
 mod composer_fold;
+mod when;
 
 pub use confirm::CONFIRM_BEAT_SECS;
 
@@ -226,7 +227,7 @@ impl Dock {
         if active.fold == FoldPhase::Minimized {
             return None;
         }
-        let field = fields.get(self.tab)?.key.as_str();
+        let field = when::active_field_at(self, form, fields, self.tab)?.key.as_str();
         self.typed.iter().any(|(key, edit)| {
             edit.focused && key.strip_prefix(form).and_then(|k| k.strip_prefix('/')) == Some(field)
         }).then_some(field)
@@ -237,30 +238,7 @@ impl Dock {
     }
 
     pub fn answer(&self, id: &str, fields: &[Field]) -> Option<Value> {
-        let mut answer = serde_json::Map::new();
-        for f in fields {
-            let k = format!("{id}/{}", f.key);
-            let typed = self.typed.get(&k).filter(|_| self.custom_on(&k)).map(|t| t.text.trim().to_owned()).filter(|t| !t.is_empty());
-            let picks = self.picks.get(&k).cloned().unwrap_or_default();
-            let v = match f.kind {
-                FieldKind::Multi => {
-                    let mut all = picks;
-                    all.extend(typed);
-                    (!all.is_empty()).then(|| Value::from(all))
-                }
-                FieldKind::Boolean => picks.first().map(|v| Value::Bool(v == "true")),
-                FieldKind::Number => typed.and_then(|t| t.parse::<f64>().ok()).map(Value::from),
-                FieldKind::Text => typed.or_else(|| picks.first().cloned()).map(Value::from),
-            };
-            match v {
-                Some(v) => {
-                    answer.insert(f.key.clone(), v);
-                }
-                None if f.required || fields.len() == 1 => return None,
-                None => {}
-            }
-        }
-        Some(Value::Object(answer))
+        when::answer(self, id, fields)
     }
 }
 
@@ -384,8 +362,11 @@ pub(super) fn with_asking_ops(s: &dyn ops::DockOps, f: &mut dyn FnMut(&str, &str
                 || ops::perm_under(s, session, active))
         {
             if !called {
-                called = true;
-                f(id, session, fields);
+                let visible = when::active_fields(s.dock(), id, fields);
+                if !visible.is_empty() {
+                    called = true;
+                    f(id, session, &visible);
+                }
             }
             ControlFlow::Break(())
         } else {
@@ -664,6 +645,15 @@ pub(super) enum NextStep {
     Done { instant: bool },
     Jump { target: usize, instant: bool },
     Submit,
+}
+
+/// Commits any in-progress IME composition on the current field and re-evaluates active fields
+/// so `decide_next_in` reflects branches revealed or hidden by the latest answer.
+#[inline(never)]
+pub(super) fn commit_and_refresh_ops(s: &mut dyn ops::DockOps, f: &Form) -> Option<Form> {
+    let (tab, _) = place_in(s.dock(), f);
+    commit_typing_in(s.dock_mut(), f, tab);
+    asking_ops(s).filter(|cur| cur.id == f.id)
 }
 
 #[inline(never)]

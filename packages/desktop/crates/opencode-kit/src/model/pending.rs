@@ -103,16 +103,55 @@ pub struct FieldOption {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum FieldWhenValue {
+    String(String),
+    Number(f64),
+    Bool(bool),
+}
+
+/// One visibility condition on a session form [`Field`] (`Form.When`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldWhen {
+    pub key: String,
+    pub equal: bool,
+    pub value: FieldWhenValue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     pub key: String,
     pub title: String,
     pub description: String,
     pub kind: FieldKind,
     pub options: Vec<FieldOption>,
+    pub when: Vec<FieldWhen>,
     pub custom: bool,
     pub required: bool,
     pub min_items: Option<usize>,
     pub max_items: Option<usize>,
+}
+
+fn parse_when(v: &Value) -> Vec<FieldWhen> {
+    v["when"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            let key = w["key"].as_str().filter(|k| !k.is_empty())?.to_owned();
+            let equal = match w["op"].as_str()? {
+                "eq" => true,
+                "neq" => false,
+                _ => return None,
+            };
+            let value = match &w["value"] {
+                Value::String(s) => FieldWhenValue::String(s.clone()),
+                Value::Bool(b) => FieldWhenValue::Bool(*b),
+                Value::Number(n) => FieldWhenValue::Number(n.as_f64()?),
+                _ => return None,
+            };
+            Some(FieldWhen { key, equal, value })
+        })
+        .collect()
 }
 
 /// `form.created`'s `form` or one entry of `GET /session/:id/form` / `GET /api/form`.
@@ -155,6 +194,7 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
                 .flatten()
                 .map(|o| FieldOption { value: s(&o["value"]), label: s(&o["label"]), description: s(&o["description"]) })
                 .collect(),
+            when: parse_when(f),
             custom: f["custom"].as_bool().unwrap_or(false),
             required: f["required"].as_bool().unwrap_or(false),
             min_items: (f["type"].as_str() == Some("multiselect"))

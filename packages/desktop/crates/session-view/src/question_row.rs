@@ -41,8 +41,22 @@ pub fn answers(input: &Value, metadata: &Value) -> (Vec<String>, Option<Vec<Stri
     if got.is_empty() {
         return (questions, None);
     }
-    let answers = (0..questions.len()).map(|i| got.get(i).map(|a| a.join(", ")).filter(|a| !a.is_empty()).unwrap_or_else(|| opencode_i18n::t!("ui.question.answer.none").into())).collect();
-    (questions, Some(answers))
+    let skipped = metadata["skipped"].as_array();
+    let mut shown_q = Vec::with_capacity(questions.len());
+    let mut shown_a = Vec::with_capacity(questions.len());
+    for (i, q) in questions.into_iter().enumerate() {
+        if skipped.and_then(|list| list.get(i)).and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let a = got
+            .get(i)
+            .map(|a| a.join(", "))
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| opencode_i18n::t!("ui.question.answer.none").into());
+        shown_q.push(q);
+        shown_a.push(a);
+    }
+    (shown_q, Some(shown_a))
 }
 
 #[derive(Clone, Copy)]

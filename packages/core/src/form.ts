@@ -265,6 +265,16 @@ export function validateAnswer(form: ReadonlyArray<Form.Field>, answer: Answer) 
 
 type InputField = Exclude<Form.Field, Form.ExternalField>
 
+export function activeFields(fields: ReadonlyArray<Form.Field>, answer: Answer): ReadonlyArray<Form.Field> {
+  const resolved: Record<string, Form.Value> = {}
+  return fields.filter((field) => {
+    if (field.type === "external") return true
+    const active = isActive(field, resolved)
+    if (active && answer[field.key] !== undefined) resolved[field.key] = answer[field.key]
+    return active
+  })
+}
+
 function isActive(field: InputField, answer: Answer) {
   if (!field.when) return true
   return field.when.every((when) => matches(when, answer[when.key]))

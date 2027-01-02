@@ -1,7 +1,8 @@
 import { describe, expect } from "bun:test"
-import { Cause, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Bus } from "@opencode/core/bus"
 import { Form } from "@opencode/core/form"
 import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
@@ -15,6 +16,7 @@ import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolNod
 const sessionID = Session.ID.make("ses_question_tool_test")
 const assertions: Permission.AssertInput[] = []
 let captured: Form.CreateInput | undefined
+let replyAnswer: Form.Answer = { q0: "Build", q1: ["Dev"] }
 let reject = false
 let deny = false
 const capturedInput = () => captured
@@ -50,8 +52,7 @@ const form = Layer.mock(Form.Service, {
     }).pipe(
       Effect.andThen(
         Effect.sync(
-          (): Form.TerminalState =>
-            reject ? { status: "cancelled" } : { status: "answered", answer: { q0: "Build", q1: ["Dev"] } },
+          (): Form.TerminalState => (reject ? { status: "cancelled" } : { status: "answered", answer: replyAnswer }),
         ),
       ),
     ),
@@ -274,6 +275,249 @@ describe("QuestionTool", () => {
         tool: { messageID: toolIdentity.messageID, id: "call-ex-q" },
       })
       expect(result).toMatchObject({ output: { output: '{"answers":[["Build"]]}' } })
+    }),
+  )
+
+  it.effect("forwards key and when conditions and distinguishes skipped from unanswered questions", () =>
+    Effect.gen(function* () {
+      captured = undefined
+      reject = false
+      deny = false
+      replyAnswer = { db: "SQLite" }
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          replyAnswer = { q0: "Build", q1: ["Dev"] }
+        }),
+      )
+      const registry = yield* Tool.Service
+      const questions = [
+        {
+          key: "db",
+          question: "Which database should we use?",
+          header: "Database",
+          options: [
+            { label: "SQLite", description: "Embedded file database" },
+            { label: "PostgreSQL", description: "External relational database" },
+            { label: "No database", description: "Stateless" },
+          ],
+        },
+        {
+          key: "sqlite_path",
+          question: "Where should SQLite be stored?",
+          header: "Storage",
+          options: [{ label: "Local file", description: "Store beside project" }],
+          when: [{ key: "db", op: "eq" as const, value: "SQLite" }],
+        },
+        {
+          key: "pg_host",
+          question: "How should PostgreSQL be hosted?",
+          header: "Hosting",
+          options: [
+            { label: "Managed", description: "Cloud hosted" },
+            { label: "Self-hosted", description: "Docker container" },
+          ],
+          when: [{ key: "db", op: "eq" as const, value: "PostgreSQL" }],
+        },
+        {
+          key: "pg_region",
+          question: "Which region should host PostgreSQL?",
+          header: "Region",
+          options: [{ label: "us-east", description: "US East" }],
+          when: [{ key: "pg_host", op: "eq" as const, value: "Managed" }],
+        },
+      ]
+
+      expect(
+        yield* executeTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-question-cond", name: "question", input: { questions } },
+        }),
+      ).toEqual({
+        status: "completed",
+        output: {
+          answers: [["SQLite"], [], [], []],
+          skipped: [false, false, true, true],
+        },
+        content: [
+          {
+            type: "text",
+            text: 'User has answered your questions: "Which database should we use?"="SQLite", "Where should SQLite be stored?"="Unanswered", "How should PostgreSQL be hosted?"="Skipped", "Which region should host PostgreSQL?"="Skipped". You can now continue with the user\'s answers in mind.',
+          },
+        ],
+        metadata: {
+          answers: [["SQLite"], [], [], []],
+          skipped: [false, false, true, true],
+        },
+      })
+      expect(capturedInput()?.fields).toEqual([
+        {
+          key: "db",
+          title: "Database",
+          description: "Which database should we use?",
+          options: [
+            { value: "SQLite", label: "SQLite", description: "Embedded file database" },
+            { value: "PostgreSQL", label: "PostgreSQL", description: "External relational database" },
+            { value: "No database", label: "No database", description: "Stateless" },
+          ],
+          custom: true,
+          type: "string",
+        },
+        {
+          key: "sqlite_path",
+          title: "Storage",
+          description: "Where should SQLite be stored?",
+          options: [{ value: "Local file", label: "Local file", description: "Store beside project" }],
+          custom: true,
+          type: "string",
+          when: [{ key: "db", op: "eq", value: "SQLite" }],
+        },
+        {
+          key: "pg_host",
+          title: "Hosting",
+          description: "How should PostgreSQL be hosted?",
+          options: [
+            { value: "Managed", label: "Managed", description: "Cloud hosted" },
+            { value: "Self-hosted", label: "Self-hosted", description: "Docker container" },
+          ],
+          custom: true,
+          type: "string",
+          when: [{ key: "db", op: "eq", value: "PostgreSQL" }],
+        },
+        {
+          key: "pg_region",
+          title: "Region",
+          description: "Which region should host PostgreSQL?",
+          options: [{ value: "us-east", label: "us-east", description: "US East" }],
+          custom: true,
+          type: "string",
+          when: [{ key: "pg_host", op: "eq", value: "Managed" }],
+        },
+      ])
+    }),
+  )
+})
+
+const realFormIt = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Bus.node, Form.node, Tool.node, questionToolNode]), [
+    ...toolNodeReplacements(permission),
+  ]),
+)
+
+describe("QuestionTool with Form.Service", () => {
+  realFormIt.effect("returns a tool failure for invalid when references instead of dying", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      expect(
+        yield* executeTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id: "call-question-invalid-when",
+            name: "question",
+            input: {
+              questions: [
+                {
+                  key: "first",
+                  question: "First?",
+                  header: "First",
+                  options: [{ label: "Yes", description: "Yes" }],
+                  when: [{ key: "later", op: "eq", value: "Yes" }],
+                },
+                {
+                  key: "later",
+                  question: "Later?",
+                  header: "Later",
+                  options: [{ label: "Yes", description: "Yes" }],
+                },
+              ],
+            },
+          },
+        }),
+      ).toMatchObject({
+        status: "error",
+        error: {
+          type: "tool.execution",
+          message: "Form field condition must reference an earlier field: first -> later",
+        },
+      })
+    }),
+  )
+
+  realFormIt.effect("validates and resolves multi-level conditional answers through Form.Service", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      const forms = yield* Form.Service
+      const bus = yield* Bus.Service
+      const created = yield* Deferred.make<Form.Info>()
+      const unsubscribe = yield* bus.listen((event) =>
+        event.type === Form.Event.Created.type
+          ? Deferred.succeed(created, (event.data as { readonly form: Form.Info }).form).pipe(Effect.asVoid)
+          : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+
+      const fiber = yield* executeTool(registry, {
+        sessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-question-live-cond",
+          name: "question",
+          input: {
+            questions: [
+              {
+                key: "db",
+                question: "Database?",
+                header: "DB",
+                options: [
+                  { label: "PostgreSQL", description: "Postgres" },
+                  { label: "None", description: "No DB" },
+                ],
+              },
+              {
+                key: "host",
+                question: "Host?",
+                header: "Host",
+                options: [
+                  { label: "Managed", description: "Cloud" },
+                  { label: "Local", description: "Docker" },
+                ],
+                when: [{ key: "db", op: "eq", value: "PostgreSQL" }],
+              },
+              {
+                key: "region",
+                question: "Region?",
+                header: "Region",
+                options: [{ label: "us-east", description: "US East" }],
+                when: [{ key: "host", op: "eq", value: "Managed" }],
+              },
+            ],
+          },
+        },
+      }).pipe(Effect.forkScoped)
+
+      const form = yield* Deferred.await(created)
+      yield* forms.reply({ id: form.id, answer: { db: "PostgreSQL", host: "Local" } })
+
+      expect(yield* Fiber.join(fiber)).toEqual({
+        status: "completed",
+        output: {
+          answers: [["PostgreSQL"], ["Local"], []],
+          skipped: [false, false, true],
+        },
+        content: [
+          {
+            type: "text",
+            text: 'User has answered your questions: "Database?"="PostgreSQL", "Host?"="Local", "Region?"="Skipped". You can now continue with the user\'s answers in mind.',
+          },
+        ],
+        metadata: {
+          answers: [["PostgreSQL"], ["Local"], []],
+          skipped: [false, false, true],
+        },
+      })
     }),
   )
 })

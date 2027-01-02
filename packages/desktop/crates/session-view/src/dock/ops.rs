@@ -766,23 +766,18 @@ pub(super) fn question_jump(s: &mut dyn DockOps, f: &Form, tab: usize, tx: &mut 
 #[inline(never)]
 pub(super) fn question_next(s: &mut dyn DockOps, f: &Form, tx: &mut Tx) {
     question_cancel_confirm(s, tx);
-    match question::decide_next_in(s.dock_mut(), f) {
+    let Some(f) = question::commit_and_refresh_ops(s, f) else { return };
+    match question::decide_next_in(s.dock_mut(), &f) {
         NextStep::Done { instant } => {
-            if instant {
-                tx.instant();
-            }
+            if instant { tx.instant(); }
         }
         NextStep::Jump { target, instant } => {
-            question_jump(s, f, target, tx);
-            if instant {
-                tx.instant();
-            }
+            question_jump(s, &f, target, tx);
+            if instant { tx.instant(); }
         }
         NextStep::Submit => {
             s.dock_submit_form(&f.id);
-            if !s.dock_waiting(&f.id) {
-                morph(s, tx);
-            }
+            if !s.dock_waiting(&f.id) { morph(s, tx); }
         }
     }
 }

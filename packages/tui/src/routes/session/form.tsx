@@ -112,6 +112,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
     })
   })
   const single = createMemo(() => {
+    if (props.form.fields.length !== 1) return false
     const list = fields()
     if (list.length !== 1) return false
     const field = list[0]

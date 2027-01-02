@@ -948,3 +948,79 @@ test("escape closes an open command palette instead of cancelling an arriving qu
     scene.app.renderer.destroy()
   }
 })
+
+test("reevaluates conditional branches across multiple levels and omits stale answers", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [
+    {
+      key: "db",
+      title: "Database",
+      description: "Which database?",
+      type: "string",
+      options: [
+        { value: "SQLite", label: "SQLite" },
+        { value: "PostgreSQL", label: "PostgreSQL" },
+        { value: "None", label: "None" },
+      ],
+      custom: true,
+    },
+    {
+      key: "sqlitePath",
+      title: "Storage",
+      description: "Where should SQLite be stored?",
+      type: "string",
+      options: [{ value: "Local file", label: "Local file" }],
+      custom: true,
+      when: [{ key: "db", op: "eq", value: "SQLite" }],
+    },
+    {
+      key: "pgHost",
+      title: "Hosting",
+      description: "How should PostgreSQL be hosted?",
+      type: "string",
+      options: [
+        { value: "Managed", label: "Managed" },
+        { value: "Self-hosted", label: "Self-hosted" },
+      ],
+      custom: true,
+      when: [{ key: "db", op: "eq", value: "PostgreSQL" }],
+    },
+    {
+      key: "pgRegion",
+      title: "Region",
+      description: "Which region?",
+      type: "string",
+      options: [{ value: "us-east", label: "us-east" }],
+      custom: true,
+      when: [{ key: "pgHost", op: "eq", value: "Managed" }],
+    },
+  ])
+  try {
+    // Conditional multi-question forms show the tab bar rather than auto-submitting on one click.
+    await prompt.app.waitForFrame((frame) => frame.includes("Database  Submit") && frame.includes("enter confirm"))
+
+    // Pick PostgreSQL -> Hosting -> Managed -> Region -> us-east
+    prompt.app.mockInput.pressKey("2")
+    await prompt.app.waitForFrame((frame) => frame.includes("Database  Hosting  Submit"))
+    prompt.app.mockInput.pressKey("1")
+    await prompt.app.waitForFrame((frame) => frame.includes("Database  Hosting  Region  Submit"))
+    prompt.app.mockInput.pressKey("1")
+    await prompt.app.waitForFrame((frame) => frame.includes("Region: us-east") && frame.includes("enter submit"))
+    expect(prompt.replies).toEqual([])
+
+    // Jump back to Database and switch to None -> hides Hosting and Region and omits their stale answers.
+    prompt.app.mockInput.pressArrow("right")
+    await prompt.app.waitForFrame((frame) => frame.includes("Which database?"))
+    prompt.app.mockInput.pressKey("3")
+    await prompt.app.waitForFrame((frame) => frame.includes("Database  Submit") && frame.includes("Database: None"))
+    expect(prompt.app.captureCharFrame()).not.toContain("Hosting")
+    expect(prompt.app.captureCharFrame()).not.toContain("Region")
+    expect(prompt.replies).toEqual([])
+
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitFor(() => prompt.replies.length === 1)
+    expect(prompt.replies).toEqual([{ answer: { db: "None" } }])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})

@@ -8,7 +8,10 @@
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{Field, FieldKind, FieldOption, Pending, PermissionAutomation, PermissionInput};
+use super::{
+    Field, FieldKind, FieldOption, FieldWhen, FieldWhenValue, Pending, PermissionAutomation,
+    PermissionInput,
+};
 use crate::json::lenient::{
     DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientBool, StrictLenientString,
     StrictLenientU64, StrictSeq, StrictStringItem, lenient_arms, strict_drain_map,
@@ -324,6 +327,90 @@ strict_map!('de, WireFieldOption, WireFieldOption(empty_option()), |map| {
     Ok(WireFieldOption(opt))
 });
 
+struct WireWhenValue(Option<FieldWhenValue>);
+
+impl<'de> Deserialize<'de> for WireWhenValue {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = WireWhenValue;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("when value")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(WireWhenValue(None))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(WireWhenValue(None))
+            }
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(WireWhenValue(Some(FieldWhenValue::Bool(v))))
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(WireWhenValue(Some(FieldWhenValue::Number(v as f64))))
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(WireWhenValue(Some(FieldWhenValue::Number(v as f64))))
+            }
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(WireWhenValue(v.is_finite().then_some(FieldWhenValue::Number(v))))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(WireWhenValue(Some(FieldWhenValue::String(v.to_owned()))))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(WireWhenValue(Some(FieldWhenValue::String(v))))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(WireWhenValue(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                strict_drain_map(map)?;
+                Ok(WireWhenValue(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct WireFieldWhen(Option<FieldWhen>);
+
+impl SeqItem for WireFieldWhen {
+    type Out = FieldWhen;
+    fn into_out(self) -> Option<Self::Out> {
+        self.0
+    }
+}
+
+strict_map!('de, WireFieldWhen, WireFieldWhen(None), |map| {
+    let mut key: Option<String> = None;
+    let mut op: Option<String> = None;
+    let mut value: Option<FieldWhenValue> = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "key" => key = map.next_value::<StrictLenientString>()?.0,
+            "op" => op = map.next_value::<StrictLenientString>()?.0,
+            "value" => value = map.next_value::<WireWhenValue>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    let Some(key) = key.filter(|k| !k.is_empty()) else {
+        return Ok(WireFieldWhen(None));
+    };
+    let equal = match op.as_deref() {
+        Some("eq") => true,
+        Some("neq") => false,
+        _ => return Ok(WireFieldWhen(None)),
+    };
+    let Some(value) = value else {
+        return Ok(WireFieldWhen(None));
+    };
+    Ok(WireFieldWhen(Some(FieldWhen { key, equal, value })))
+});
+
 struct WireField(Option<Field>);
 
 impl SeqItem for WireField {
@@ -340,6 +427,7 @@ fn empty_field() -> Field {
         description: String::new(),
         kind: FieldKind::Text,
         options: Vec::new(),
+        when: Vec::new(),
         custom: false,
         required: false,
         min_items: None,
@@ -354,6 +442,7 @@ strict_map!('de, WireField, WireField(Some(empty_field())), |map| {
     let mut title = String::new();
     let mut description = String::new();
     let mut options = Vec::new();
+    let mut when = Vec::new();
     let mut custom = false;
     let mut required = false;
     let mut min_items = None;
@@ -369,6 +458,7 @@ strict_map!('de, WireField, WireField(Some(empty_field())), |map| {
                 description = map.next_value::<StrictLenientString>()?.0.unwrap_or_default();
             }
             "options" => options = map.next_value::<StrictSeq<WireFieldOption>>()?.0,
+            "when" => when = map.next_value::<StrictSeq<WireFieldWhen>>()?.0,
             "custom" => custom = map.next_value::<StrictLenientBool>()?.0.unwrap_or(false),
             "required" => required = map.next_value::<StrictLenientBool>()?.0.unwrap_or(false),
             "minItems" => {
@@ -399,6 +489,7 @@ strict_map!('de, WireField, WireField(Some(empty_field())), |map| {
         description,
         kind,
         options,
+        when,
         custom,
         required,
         min_items: if is_multi { min_items } else { None },

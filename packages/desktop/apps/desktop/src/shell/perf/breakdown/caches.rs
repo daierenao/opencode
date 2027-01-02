@@ -343,12 +343,19 @@ fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
                     .saturating_add(f.key.capacity())
                     .saturating_add(f.title.capacity())
                     .saturating_add(f.description.capacity())
-                    .saturating_add(vec_bytes(&f.options));
+                    .saturating_add(vec_bytes(&f.options))
+                    .saturating_add(vec_bytes(&f.when));
                 for o in &f.options {
                     total = total
                         .saturating_add(o.value.capacity())
                         .saturating_add(o.label.capacity())
                         .saturating_add(o.description.capacity());
+                }
+                for w in &f.when {
+                    total = total.saturating_add(w.key.capacity());
+                    if let opencode_kit::model::FieldWhenValue::String(s) = &w.value {
+                        total = total.saturating_add(s.capacity());
+                    }
                 }
             }
             total

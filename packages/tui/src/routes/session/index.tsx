@@ -4390,6 +4390,14 @@ function Question(props: ToolProps) {
   const theme = useTheme()
   const questions = createMemo(() => parseQuestions(props.input.questions))
   const answers = createMemo(() => parseQuestionAnswers(props.metadata.answers))
+  const skipped = createMemo(() =>
+    Array.isArray(props.metadata.skipped) ? props.metadata.skipped.map((item) => item === true) : undefined,
+  )
+  const visible = createMemo(() =>
+    questions()
+      .map((question, index) => ({ question, answer: answers()?.[index], skipped: skipped()?.[index] === true }))
+      .filter((item) => !item.skipped),
+  )
   const count = createMemo(() => questions().length)
 
   function format(answer?: ReadonlyArray<string>) {
@@ -4402,11 +4410,11 @@ function Question(props: ToolProps) {
       <Match when={answers()}>
         <BlockTool title="# Questions" part={props.part}>
           <box gap={1}>
-            <For each={questions()}>
-              {(q, i) => (
+            <For each={visible()}>
+              {(item) => (
                 <box flexDirection="column">
-                  <text fg={theme.text.muted}>{q.question}</text>
-                  <text fg={theme.text.base}>{format(answers()?.[i()])}</text>
+                  <text fg={theme.text.muted}>{item.question.question}</text>
+                  <text fg={theme.text.base}>{format(item.answer)}</text>
                 </box>
               )}
             </For>
